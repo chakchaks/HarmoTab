@@ -69,11 +69,17 @@ jobs:
       - name: Build binary with PyInstaller
         run: |
           mkdir -p assets
-          EXTRA_ARGS=""
+          ARGS=(
+            --noconfirm
+            --onefile
+            --windowed
+            --add-data "assets${{ matrix.sep }}assets"
+            --name "HarmoTab"
+          )
           if [ "$RUNNER_OS" == "Windows" ]; then
-            EXTRA_ARGS='--add-binary "assets/fluidsynth_bin/*.dll;."'
+            ARGS+=(--add-binary "assets/fluidsynth_bin/*.dll;.")
           fi
-          eval pyinstaller --noconfirm --onefile --windowed --add-data \"assets${{ matrix.sep }}assets\" $EXTRA_ARGS --name \"HarmoTab\" main.py
+          pyinstaller "${ARGS[@]}" main.py
         shell: bash
 
       - name: Upload Release Artifact
