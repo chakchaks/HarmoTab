@@ -67,8 +67,8 @@ BUILTIN_TRANSLATIONS = {
         "act_export_lang": "Експортувати файл перекладу (lang/*.json)",
         "btn_tracks": "◧ Доріжки",
         "btn_tracks_tip": "Показати / приховати панель доріжок (Tab)",
-        "btn_appearance": "⚙ Вигляд та шрифт",
-        "btn_appearance_tip": "Налаштування шрифту та розміру блоків табів",
+        "btn_appearance": "⚙ Налаштування",
+        "btn_appearance_tip": "Налаштування вигляду, шрифту та синхронізації аудіо",
         "btn_fullscreen_tip": "Повноекранний режим (F11)",
         "lbl_meta": "Такт: {num}/{denom} | {bpm} BPM | Тональність: {key}",
         "lbl_meta_empty": "Такт: — | — BPM | Тональність: —",
@@ -109,7 +109,10 @@ BUILTIN_TRANSLATIONS = {
         "dlg_open_title": "Відкрити файл",
         "dlg_color_track": "Оберіть колір доріжки",
         "dlg_color_theme": "Вибір кольору",
-        "dlg_appearance_title": "Налаштування вигляду та шрифту",
+        "dlg_appearance_title": "Налаштування програми",
+        "lbl_audio_latency": "Затримка аудіо (синхрон):",
+        "lbl_audio_latency_suffix": " мс",
+        "lbl_audio_latency_hint": "Збільште (+), якщо курсор випереджає звук; зменште (-), якщо відстає (подвійний клік — 0 мс)",
         "dlg_track_title": "Налаштування доріжки: {name}",
         "lbl_track_inst": "Інструмент (GM 0–127):",
         "lbl_track_vol": "Гучність MIDI (0–127):",
@@ -171,8 +174,8 @@ BUILTIN_TRANSLATIONS = {
         "act_export_lang": "Export translation files (lang/*.json)",
         "btn_tracks": "◧ Tracks",
         "btn_tracks_tip": "Show / hide tracks panel (Tab)",
-        "btn_appearance": "⚙ Appearance & Font",
-        "btn_appearance_tip": "Configure tab font, size, height and grid zoom",
+        "btn_appearance": "⚙ Settings",
+        "btn_appearance_tip": "Configure appearance, font, grid zoom and audio sync",
         "btn_fullscreen_tip": "Fullscreen mode (F11)",
         "lbl_meta": "Time: {num}/{denom} | {bpm} BPM | Key: {key}",
         "lbl_meta_empty": "Time: — | — BPM | Key: —",
@@ -213,7 +216,10 @@ BUILTIN_TRANSLATIONS = {
         "dlg_open_title": "Open File",
         "dlg_color_track": "Choose Track Color",
         "dlg_color_theme": "Choose Color",
-        "dlg_appearance_title": "Appearance & Font Settings",
+        "dlg_appearance_title": "Application Settings",
+        "lbl_audio_latency": "Audio sync offset:",
+        "lbl_audio_latency_suffix": " ms",
+        "lbl_audio_latency_hint": "Increase (+) if playhead leads audio; decrease (-) if it lags (double-click to reset to 0 ms)",
         "dlg_track_title": "Track Settings: {name}",
         "lbl_track_inst": "Instrument (GM 0–127):",
         "lbl_track_vol": "MIDI Volume (0–127):",
@@ -434,6 +440,34 @@ class AppearanceSettingsDialog(QDialog):
         zy_row.addWidget(self.lbl_zy_val)
         form.addRow(app_window.tr_text("lbl_zoom_y"), zy_row)
 
+        lat_row = QHBoxLayout()
+        cur_lat = int(getattr(app_window, "audio_latency_ms", 0))
+        self.slider_latency = ResettableSlider(Qt.Orientation.Horizontal, default_value=0)
+        self.slider_latency.setRange(-600, 600)
+        self.slider_latency.setSingleStep(5)
+        self.slider_latency.setPageStep(25)
+        self.slider_latency.setValue(max(-600, min(600, cur_lat)))
+
+        self.spin_latency = QSpinBox()
+        self.spin_latency.setRange(-600, 600)
+        self.spin_latency.setSingleStep(5)
+        self.spin_latency.setValue(max(-600, min(600, cur_lat)))
+        self.spin_latency.setSuffix(app_window.tr_text("lbl_audio_latency_suffix"))
+        self.spin_latency.setFixedWidth(82)
+
+        self.slider_latency.valueChanged.connect(self.spin_latency.setValue)
+        self.spin_latency.valueChanged.connect(self.slider_latency.setValue)
+        self.slider_latency.valueChanged.connect(self._on_latency_changed)
+
+        lat_row.addWidget(self.slider_latency)
+        lat_row.addWidget(self.spin_latency)
+        form.addRow(app_window.tr_text("lbl_audio_latency"), lat_row)
+
+        self.lbl_latency_hint = QLabel(app_window.tr_text("lbl_audio_latency_hint"))
+        self.lbl_latency_hint.setWordWrap(True)
+        self.lbl_latency_hint.setStyleSheet("color: #8E96A4; font-size: 11px;")
+        form.addRow("", self.lbl_latency_hint)
+
         layout.addLayout(form)
 
         buttons = QDialogButtonBox()
@@ -462,6 +496,9 @@ class AppearanceSettingsDialog(QDialog):
         self.lbl_zy_val.setText(f"{val} px")
         self.app_win.slider_zoom_y.setValue(val)
 
+    def _on_latency_changed(self, val: int):
+        self.app_win.audio_latency_ms = int(val)
+
 
 class HarmoTabApp(QMainWindow):
     MAX_RECENT_FILES = 10
@@ -481,6 +518,7 @@ class HarmoTabApp(QMainWindow):
         self.engine = ReliableAudioEngine(self.project)
         self.scroll_mode = "smooth"
         self._smooth_anchor_ratio = 0.35
+        self.audio_latency_ms = 0
 
         self._count_in_active = False
         self._count_in_remaining = 0
@@ -490,6 +528,7 @@ class HarmoTabApp(QMainWindow):
 
         self._was_maximized_before_fs = False
         self.ui_timer = QTimer()
+        self.ui_timer.setTimerType(Qt.TimerType.PreciseTimer)
         self.ui_timer.setInterval(16)
         self.ui_timer.timeout.connect(self.on_tick)
 
@@ -709,7 +748,7 @@ class HarmoTabApp(QMainWindow):
             self.hbar.setRange(0, max_h_ms)
             self.hbar.setPageStep(max(100, int(vis_ms * 0.85)))
             self.hbar.setSingleStep(max(50, int(vis_ms * 0.1)))
-        new_h_val = int(self.canvas.view_start_ms)
+        new_h_val = int(round(self.canvas.view_start_ms))
         if self.hbar.value() != new_h_val:
             self.hbar.setValue(new_h_val)
         self.hbar.blockSignals(False)
@@ -737,8 +776,9 @@ class HarmoTabApp(QMainWindow):
                 self.minimap.update()
 
     def _on_hbar_moved(self, val: int):
-        self.canvas.set_view_start_ms(float(val))
-        self.minimap.update()
+        if abs(float(val) - self.canvas.view_start_ms) >= 1.0:
+            self.canvas.set_view_start_ms(float(val))
+            self.minimap.update()
 
     def _on_vbar_moved(self, val: int):
         self.canvas.set_scroll_y(val)
@@ -1426,6 +1466,7 @@ class HarmoTabApp(QMainWindow):
         s.setValue("tab_height_scale", int(round(self.canvas.tab_height_scale * 100)))
         s.setValue("zoom_x", self.slider_zoom_x.value())
         s.setValue("zoom_y", self.slider_zoom_y.value())
+        s.setValue("audio_latency_ms", int(self.audio_latency_ms))
         s.setValue("loop_enabled", self.btn_loop.isChecked())
         s.setValue("count_in_enabled", self.btn_count_in.isChecked())
         s.setValue("metronome_enabled", self.btn_metronome.isChecked())
@@ -1496,6 +1537,8 @@ class HarmoTabApp(QMainWindow):
         zy = s.value("zoom_y", 22, type=int)
         self.slider_zoom_x.setValue(zx)
         self.slider_zoom_y.setValue(zy)
+        lat = s.value("audio_latency_ms", 0, type=int)
+        self.audio_latency_ms = max(-600, min(600, int(lat)))
 
         self.btn_loop.setChecked(s.value("loop_enabled", False, type=bool))
         self.btn_count_in.setChecked(s.value("count_in_enabled", False, type=bool))
@@ -1851,7 +1894,7 @@ class HarmoTabApp(QMainWindow):
         self.engine.set_speed(speed)
 
     def on_tick(self):
-        current_ms = self.engine.get_current_ms()
+        raw_ms = self.engine.get_current_ms()
 
         has_loop = (
             self.btn_loop.isChecked()
@@ -1859,7 +1902,7 @@ class HarmoTabApp(QMainWindow):
             and self.canvas.loop_end_ms is not None
             and self.canvas.loop_end_ms > self.canvas.loop_start_ms
         )
-        if has_loop and current_ms >= self.canvas.loop_end_ms:
+        if has_loop and raw_ms >= self.canvas.loop_end_ms:
             loop_start = self.canvas.loop_start_ms
             self.engine.seek(loop_start)
             self.canvas.playhead_ms = loop_start
@@ -1871,7 +1914,7 @@ class HarmoTabApp(QMainWindow):
             self.canvas.update()
             return
 
-        if current_ms >= self.project.total_duration_ms + 400:
+        if raw_ms >= self.project.total_duration_ms + 400:
             if self.btn_loop.isChecked():
                 self.engine.seek(0.0)
                 self.canvas.playhead_ms = 0.0
@@ -1883,15 +1926,19 @@ class HarmoTabApp(QMainWindow):
                 self.stop_playback()
             return
 
+        floor_ms = self.canvas.loop_start_ms if has_loop else 0.0
+        current_ms = max(floor_ms, raw_ms - (self.audio_latency_ms * self.engine.speed))
+
         self.canvas.playhead_ms = current_ms
         self.karaoke_bar.set_time_ms(current_ms)
         vis_ms = self.canvas.get_visible_duration_ms()
 
         if self.scroll_mode == "smooth":
-            self._smooth_anchor_ratio += (0.35 - self._smooth_anchor_ratio) * 0.04
             anchor_ms = vis_ms * self._smooth_anchor_ratio
             if current_ms > self.canvas.view_start_ms + anchor_ms:
                 self.canvas.view_start_ms = max(0.0, current_ms - anchor_ms)
+            elif current_ms < self.canvas.view_start_ms:
+                self.canvas.view_start_ms = max(0.0, current_ms - vis_ms * 0.15)
         elif self.scroll_mode == "page":
             page_end_ms = self.canvas.view_start_ms + vis_ms * 0.94
             if current_ms >= page_end_ms or current_ms < self.canvas.view_start_ms:

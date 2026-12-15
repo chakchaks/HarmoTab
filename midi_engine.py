@@ -59,7 +59,6 @@ GM_INSTRUMENTS = [
 ]
 
 
-
 class _WinMMOutput:
     """Нативний вивід MIDI через winmm.dll для Windows (підтримує MIDI Mapper, Microsoft GS Wavetable Synth, loopMIDI)."""
     def __init__(self, dev_id: int, name: str):
@@ -115,7 +114,6 @@ def _enum_winmm_outputs() -> list[tuple[int, str]]:
 
     winmm = ctypes.windll.winmm
     devices: list[tuple[int, str]] = []
-    # Check MIDI Mapper (-1 -> 0xFFFFFFFF)
     caps = MIDIOUTCAPSW()
     if winmm.midiOutGetDevCapsW(ctypes.c_uint(0xFFFFFFFF), ctypes.byref(caps), ctypes.sizeof(caps)) == 0:
         name = caps.szPname.strip() or "MIDI Mapper"
@@ -130,6 +128,13 @@ def _enum_winmm_outputs() -> list[tuple[int, str]]:
     return devices
 
 
+class PitchBendPoint:
+    def __init__(self, offset_ms: float, semitones: float, raw_pitch: int):
+        self.offset_ms = offset_ms
+        self.semitones = semitones
+        self.raw_pitch = raw_pitch
+
+
 class NoteEvent:
     def __init__(self, track_idx: int, channel: int, note: int, velocity: int, start_ms: float, duration_ms: float):
         self.track_idx = track_idx
@@ -140,6 +145,7 @@ class NoteEvent:
         self.start_ms = start_ms
         self.duration_ms = duration_ms
         self.prefer_flat: bool | None = None
+        self.bend_points: list[PitchBendPoint] = []
 
 
 class MeasureEvent:
@@ -200,8 +206,6 @@ class MidiProject:
         self.song_key = "—"
         self.song_key_is_estimated = False
         self.key_changes: list[tuple[float, str]] = []
-        self.key_changes: list[tuple[float, str]] = []
-        self.prefer_flats_by_notes = None
         self.prefer_flats_by_notes: bool | None = None
         self._key_pc = 0
         self._key_is_minor = False
@@ -231,11 +235,9 @@ class MidiProject:
             return [LyricEvent(ms, txt, is_nl) for ms, txt, is_nl in raw_items]
 
         joined = b" ".join(raw_bytes_list)
-        # Якщо високих байтів (>= 0x80) немає — це чистий ASCII (латиниця)
         if not any(b >= 0x80 for b in joined):
             return [LyricEvent(ms, txt, is_nl) for ms, txt, is_nl in raw_items]
 
-        # 1. Перевірка валідного UTF-8
         try:
             joined.decode("utf-8")
             return [LyricEvent(ms, b.decode("utf-8", errors="replace"), is_nl)
@@ -243,8 +245,6 @@ class MidiProject:
         except UnicodeDecodeError:
             pass
 
-        # 2. Порівнюємо однобайтові кириличні кодування (cp1251, koi8-r, cp866)
-        # За частотністю кириличних літер у нижньому регістрі та типових біграм укр/рос текстів
         common_lower = set("оеаинтсрвлкмдпуяыьгзбчйхжшюцщэфїієґ")
         candidates = ("cp1251", "koi8-r", "cp866")
         best_enc = "cp1251"
@@ -260,10 +260,9 @@ class MidiProject:
                     score += 1.5
                 elif "а" <= ch <= "я" or ch in "іїєґё":
                     score += 2.0
-                elif ch in " \t.,!?-–—'’\"():;":
+                elif ch in " 	.,!?-–—'’\"():;":
                     score += 0.2
                 elif ord(ch) >= 128:
-                    # Псевдографіка або некириличні символи сильно штрафуються
                     score -= 4.0
             if score > best_score:
                 best_score = score
@@ -317,14 +316,10 @@ class MidiProject:
         return active
 
     def _assign_contextual_accidentals(self):
-        """Призначає стандартну індивідуальну альтерацію (бемоль або дієз) для кожної хроматичної ноти (як у Harping MIDI)."""
+        """Призначає стандартну індивідуальну альтерацію (бемоль або дієз) для кожної хроматичної ноти."""
         if not self.notes:
             return
-
-        # Стандартна таблиця правопису чорних клавіш у нотації без ключових знаків (ідентично Harping MIDI):
-        # 1 -> C# (#), 3 -> Eb (b), 6 -> F# (#), 8 -> Ab (b), 10 -> Bb (b)
         default_flat_by_pc = {1: False, 3: True, 6: False, 8: True, 10: True}
-
         for ev in self.notes:
             if ev.channel == 9:
                 ev.prefer_flat = None
@@ -340,24 +335,18 @@ class MidiProject:
 
         est_label, est_pc, est_minor = self._estimate_key_from_notes()
 
-        # Рахуємо вагу кожного класу висоти (pitch class 0..11) без ударних (ch 9)
         weights = [0.0] * 12
         for ev in self.notes:
             if ev.channel == 9:
                 continue
             weights[ev.note % 12] += max(20.0, ev.duration_ms)
 
-        # Оцінюємо "колізії на одній лінії стану" для дієзів vs бемолів:
-        # У дієзах на одній лінії сидять пари (0,1: C/C#), (2,3: D/D#), (5,6: F/F#), (7,8: G/G#), (9,10: A/A#).
-        # У бемолях на одній лінії сидять пари (1,2: Db/D), (3,4: Eb/E), (6,7: Gb/G), (8,9: Ab/A), (10,11: Bb/B).
         sharp_pairs = ((0, 1), (2, 3), (5, 6), (7, 8), (9, 10))
         flat_pairs = ((1, 2), (3, 4), (6, 7), (8, 9), (10, 11))
 
         sharp_collisions = sum(min(weights[a], weights[b]) for a, b in sharp_pairs)
         flat_collisions = sum(min(weights[a], weights[b]) for a, b in flat_pairs)
 
-        # Якщо у файлі не вказано тональність АБО вказано стандартну заглушку "C",
-        # але за нотами чітко переважають чорні клавіші / інша тональність — уточнюємо тональність автоматично.
         black_weight = weights[1] + weights[3] + weights[6] + weights[8] + weights[10]
         total_weight = max(1.0, sum(weights))
         black_ratio = black_weight / total_weight
@@ -384,7 +373,6 @@ class MidiProject:
         }
         key_prefers_flats = self.song_key in flat_keys
 
-        # Комбінуємо підказку від реальної тональності та відсутність колізій сусідніх півтонів на одній лінії
         if abs(sharp_collisions - flat_collisions) > total_weight * 0.03:
             self.prefer_flats_by_notes = (sharp_collisions > flat_collisions)
         else:
@@ -433,6 +421,7 @@ class MidiProject:
         self.visible_tracks.clear()
         self.audible_tracks.clear()
         self.transpose_history.clear()
+        self.key_changes.clear()
 
         self.song_key = "—"
         self.song_key_is_estimated = False
@@ -506,7 +495,14 @@ class MidiProject:
         current_ms = 0.0
         first_bpm_set = False
 
-        active_notes: dict[tuple[int, int, int], list[tuple[float, int]]] = {}
+        channel_pitch_raw: dict[int, int] = {ch: 0 for ch in range(16)}
+        channel_bend_range: dict[int, float] = {ch: 2.0 for ch in range(16)}
+        rpn_msb: dict[int, int] = {ch: 127 for ch in range(16)}
+        rpn_lsb: dict[int, int] = {ch: 127 for ch in range(16)}
+        data_msb: dict[int, int] = {ch: 2 for ch in range(16)}
+        data_lsb: dict[int, int] = {ch: 0 for ch in range(16)}
+
+        active_notes: dict[tuple[int, int, int], list[tuple[float, int, list[PitchBendPoint]]]] = {}
         tracks_with_notes: set[int] = set()
         raw_lyric_items: list[tuple[float, str, bool]] = []
 
@@ -533,6 +529,27 @@ class MidiProject:
                 ks_val = getattr(msg, "key", None)
                 if ks_val and ks_val in self.KEY_TO_PC_MODE:
                     self.key_changes.append((current_ms, ks_val))
+            elif msg.type == "control_change":
+                ch = msg.channel
+                if msg.control == 101:
+                    rpn_msb[ch] = msg.value
+                elif msg.control == 100:
+                    rpn_lsb[ch] = msg.value
+                elif msg.control == 6 and rpn_msb[ch] == 0 and rpn_lsb[ch] == 0:
+                    data_msb[ch] = msg.value
+                    channel_bend_range[ch] = float(data_msb[ch]) + float(data_lsb[ch]) / 100.0
+                elif msg.control == 38 and rpn_msb[ch] == 0 and rpn_lsb[ch] == 0:
+                    data_lsb[ch] = msg.value
+                    channel_bend_range[ch] = float(data_msb[ch]) + float(data_lsb[ch]) / 100.0
+            elif msg.type == "pitchwheel":
+                ch = msg.channel
+                raw_val = max(-8192, min(8191, int(msg.pitch)))
+                channel_pitch_raw[ch] = raw_val
+                semi = (raw_val / 8192.0) * channel_bend_range.get(ch, 2.0)
+                for (_, a_ch, _), note_stack in active_notes.items():
+                    if a_ch == ch:
+                        for n_start_ms, _, b_list in note_stack:
+                            b_list.append(PitchBendPoint(max(0.0, current_ms - n_start_ms), semi, raw_val))
             elif msg.type in ("lyrics", "text"):
                 txt = getattr(msg, "text", "")
                 if txt and not txt.startswith("@"):
@@ -542,18 +559,27 @@ class MidiProject:
                         raw_lyric_items.append((current_ms, clean, is_nl))
             elif msg.type == "note_on" and msg.velocity > 0:
                 key = (t_idx, msg.channel, msg.note)
-                active_notes.setdefault(key, []).append((current_ms, msg.velocity))
+                init_raw = channel_pitch_raw.get(msg.channel, 0)
+                init_semi = (init_raw / 8192.0) * channel_bend_range.get(msg.channel, 2.0)
+                b_list = [PitchBendPoint(0.0, init_semi, init_raw)] if init_raw != 0 else []
+                active_notes.setdefault(key, []).append((current_ms, msg.velocity, b_list))
                 tracks_with_notes.add(t_idx)
             elif msg.type == "note_off" or (msg.type == "note_on" and msg.velocity == 0):
                 key = (t_idx, msg.channel, msg.note)
                 if key in active_notes and active_notes[key]:
-                    start_ms, vel = active_notes[key].pop(0)
+                    start_ms, vel, b_list = active_notes[key].pop(0)
                     dur = max(35.0, current_ms - start_ms)
-                    self.notes.append(NoteEvent(t_idx, msg.channel, msg.note, vel, start_ms, dur))
+                    ev = NoteEvent(t_idx, msg.channel, msg.note, vel, start_ms, dur)
+                    if any(abs(bp.semitones) >= 0.15 for bp in b_list):
+                        ev.bend_points = b_list
+                    self.notes.append(ev)
 
         for (t_idx, ch, note), starts in active_notes.items():
-            for start_ms, vel in starts:
-                self.notes.append(NoteEvent(t_idx, ch, note, vel, start_ms, 250.0))
+            for start_ms, vel, b_list in starts:
+                ev = NoteEvent(t_idx, ch, note, vel, start_ms, 250.0)
+                if any(abs(bp.semitones) >= 0.15 for bp in b_list):
+                    ev.bend_points = b_list
+                self.notes.append(ev)
 
         self.lyrics = self._detect_and_decode_lyrics(raw_lyric_items)
         self.notes.sort(key=lambda n: (n.start_ms, n.note))
@@ -630,7 +656,7 @@ class MidiProject:
             if bar_ms > self.total_duration_ms + 4000.0 and bar_num > 4:
                 break
 
-            ticks_per_bar = int(tpb * cur_num * (4.0 / cur_den))
+            ticks_per_bar = int(round(tpb * cur_num * (4.0 / cur_den)))
             cur_tick += max(1, ticks_per_bar)
             bar_num += 1
 
@@ -674,7 +700,7 @@ class MidiProject:
 
 
 class ReliableAudioEngine:
-    """Кросплатформенний MIDI-рушій відтворення (Linux / Windows / macOS)."""
+    """Кросплатформенний MIDI-рушій відтворення (Linux / Windows / macOS) з підтримкою Pitch Bend."""
 
     def __init__(self, project: MidiProject):
         self.project = project
@@ -737,6 +763,11 @@ class ReliableAudioEngine:
             if not sf_path:
                 return False
             fs = fluidsynth.Synth()
+            for setting_key, setting_val in (("audio.period-size", 256), ("audio.periods", 2)):
+                try:
+                    fs.setting(setting_key, setting_val)
+                except Exception:
+                    pass
             if sys.platform.startswith("win"):
                 drivers = ("wasapi", "dsound", "winmm")
             elif sys.platform == "darwin":
@@ -889,6 +920,15 @@ class ReliableAudioEngine:
         elif self._outport:
             self._outport.send(mido.Message("note_off", channel=ch, note=note, velocity=0))
 
+    def _send_pitch_bend(self, ch: int, raw_pitch: int):
+        if ch == 9:
+            return
+        clamped = max(-8192, min(8191, int(raw_pitch)))
+        if self._fs:
+            self._fs.pitch_bend(ch, clamped + 8192)
+        elif self._outport:
+            self._outport.send(mido.Message("pitchwheel", channel=ch, pitch=clamped))
+
     def _send_program(self, ch: int, prog: int):
         if ch == 9:
             return
@@ -963,7 +1003,6 @@ class ReliableAudioEngine:
             return
         with self._lock:
             self._apply_all_tracks_locked()
-            # Warm up audio backend before starting the monotonic clock so note 0 isn't delayed
             self._send_note_on(0, 60, 0)
             self._start_perf = time.perf_counter()
             self._playing = True
@@ -983,13 +1022,16 @@ class ReliableAudioEngine:
         with self._lock:
             for n in range(128):
                 self._send_note_off(ch, n)
+            self._send_pitch_bend(ch, 0)
 
     def _all_notes_off(self):
         for ch in range(16):
             if self._fs:
                 self._fs.cc(ch, 123, 0)
+                self._fs.pitch_bend(ch, 8192)
             elif self._outport:
                 self._outport.send(mido.Message("control_change", channel=ch, control=123, value=0))
+                self._outport.send(mido.Message("pitchwheel", channel=ch, pitch=0))
 
     def _ensure_note_index(self):
         notes = self.project.notes
@@ -1000,12 +1042,14 @@ class ReliableAudioEngine:
 
     def _loop(self):
         prev_ms = 0.0
-        active_end_times: dict[tuple[int, int, int], float] = {}
+        active_end_times: dict[tuple[int, int, int], tuple[float, list[PitchBendPoint], float]] = {}
+        last_channel_pitch: dict[int, int] = {}
         last_beat_idx = -1
 
         while not self._stop_flag:
             if not self._playing:
                 active_end_times.clear()
+                last_channel_pitch.clear()
                 last_beat_idx = -1
                 prev_ms = self._base_ms
                 self._wake_event.clear()
@@ -1015,6 +1059,7 @@ class ReliableAudioEngine:
             cur_ms = self.get_current_ms()
             if cur_ms < prev_ms - 5.0:
                 active_end_times.clear()
+                last_channel_pitch.clear()
                 last_beat_idx = -1
                 prev_ms = cur_ms
 
@@ -1023,10 +1068,14 @@ class ReliableAudioEngine:
             start_idx = bisect.bisect_left(self._note_starts, prev_ms)
 
             with self._lock:
-                to_release = [k for k, end_ms in active_end_times.items() if cur_ms >= end_ms]
+                to_release = [k for k, (end_ms, _, _) in active_end_times.items() if cur_ms >= end_ms]
                 for k in to_release:
                     _, ch, note = k
+                    _, b_pts, _ = active_end_times[k]
                     self._send_note_off(ch, note)
+                    if b_pts and last_channel_pitch.get(ch, 0) != 0:
+                        self._send_pitch_bend(ch, 0)
+                        last_channel_pitch[ch] = 0
                     del active_end_times[k]
 
                 for idx in range(start_idx, len(notes)):
@@ -1044,8 +1093,26 @@ class ReliableAudioEngine:
                     note_key = (ev.track_idx, ch, ev.note)
                     if note_key in active_end_times:
                         self._send_note_off(ch, ev.note)
+                    init_pitch = ev.bend_points[0].raw_pitch if ev.bend_points else 0
+                    if last_channel_pitch.get(ch, 0) != init_pitch:
+                        self._send_pitch_bend(ch, init_pitch)
+                        last_channel_pitch[ch] = init_pitch
                     self._send_note_on(ch, ev.note, ev.velocity)
-                    active_end_times[note_key] = ev.start_ms + ev.duration_ms
+                    active_end_times[note_key] = (ev.start_ms + ev.duration_ms, ev.bend_points, ev.start_ms)
+
+                for (_, ch, _), (_, b_pts, n_start) in active_end_times.items():
+                    if not b_pts:
+                        continue
+                    rel_ms = cur_ms - n_start
+                    target_raw = 0
+                    for bp in b_pts:
+                        if bp.offset_ms <= rel_ms:
+                            target_raw = bp.raw_pitch
+                        else:
+                            break
+                    if last_channel_pitch.get(ch, 0) != target_raw:
+                        self._send_pitch_bend(ch, target_raw)
+                        last_channel_pitch[ch] = target_raw
 
                 if self.metronome_enabled and self.project.bpm > 0:
                     beat_ms = 60000.0 / self.project.bpm
@@ -1055,7 +1122,7 @@ class ReliableAudioEngine:
                         beats_per_bar = max(1, self.project.time_sig[0])
                         strong = (beat_idx % beats_per_bar == 0)
                         self._send_note_on(9, 76 if strong else 77, 105 if strong else 75)
-                        active_end_times[(-1, 9, 76 if strong else 77)] = cur_ms + 55.0
+                        active_end_times[(-1, 9, 76 if strong else 77)] = (cur_ms + 55.0, [], cur_ms)
 
             prev_ms = cur_ms
             time.sleep(0.004)

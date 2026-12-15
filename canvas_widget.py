@@ -1,7 +1,7 @@
 import math
 import bisect
 from PyQt6.QtWidgets import QWidget
-from PyQt6.QtGui import QPainter, QColor, QPen, QFont, QBrush, QFontMetrics, QPageLayout, QPageSize
+from PyQt6.QtGui import QPainter, QColor, QPen, QFont, QBrush, QFontMetrics, QPageLayout, QPageSize, QPainterPath
 from PyQt6.QtCore import Qt, QRectF, pyqtSignal, QMarginsF, QCoreApplication
 from PyQt6.QtPrintSupport import QPrinter
 from harmonica_models import HarmonicaMapper
@@ -143,12 +143,12 @@ class TimelineMinimapBar(QWidget):
             mx = (m.ms / total_ms) * w
             if m.bar_number == 1 or m.bar_number % 4 == 0:
                 painter.setPen(QPen(QColor("#57606F"), 1.2))
-                painter.drawLine(int(mx), 2, int(mx), h - 2)
+                painter.drawLine(int(round(mx)), 2, int(round(mx)), h - 2)
                 painter.setPen(QPen(QColor("#A4B0BE")))
-                painter.drawText(int(mx + 3), h - 6, str(m.bar_number))
+                painter.drawText(int(round(mx + 3)), h - 6, str(m.bar_number))
             else:
                 painter.setPen(QPen(QColor("#2F3542"), 0.8))
-                painter.drawLine(int(mx), h - 6, int(mx), h - 2)
+                painter.drawLine(int(round(mx)), h - 6, int(round(mx)), h - 2)
 
         vis_start_ms = self.canvas.view_start_ms
         vis_dur_ms = self.canvas.get_visible_duration_ms()
@@ -160,11 +160,11 @@ class TimelineMinimapBar(QWidget):
 
         px = (self.canvas.playhead_ms / total_ms) * w
         painter.setPen(QPen(QColor("#FF4757"), 2.2))
-        painter.drawLine(int(px), 0, int(px), h)
+        painter.drawLine(int(round(px)), 0, int(round(px)), h)
 
 
 class ModernTabCanvas(QWidget):
-    """Класичний 5-лінійний діатонічний нотний стан із підтримкою прозорості та підсвічування активних нот."""
+    """Класичний 5-лінійний діатонічний нотний стан із підтримкою Pitch Bend, прозорості та підсвічування активних нот."""
     seek_requested = pyqtSignal(float)
     viewport_changed = pyqtSignal()
     loop_changed = pyqtSignal()
@@ -258,7 +258,7 @@ class ModernTabCanvas(QWidget):
     def set_view_start_ms(self, ms: float):
         max_start = max(0.0, self.project.total_duration_ms + 500.0 - self.get_visible_duration_ms() * 0.5)
         new_ms = max(0.0, min(ms, max_start))
-        if abs(new_ms - self.view_start_ms) > 0.1:
+        if abs(new_ms - self.view_start_ms) > 0.01:
             self.view_start_ms = new_ms
             self.viewport_changed.emit()
             self.update()
@@ -384,6 +384,60 @@ class ModernTabCanvas(QWidget):
         h, s, l, _ = base.getHslF()
         return QColor.fromHslF(max(0.0, h), s * 0.28, max(0.20, l * 0.45), 0.35)
 
+    @staticmethod
+    def _build_bent_note_path(
+        ev,
+        start_ms: float,
+        end_ms: float,
+        left_pad: float,
+        px_per_ms: float,
+        base_y_center: float,
+        box_h: float,
+        row_height: float
+    ) -> QPainterPath:
+        semi_to_px = row_height * 0.58
+        pts: list[tuple[float, float]] = [(0.0, 0.0)]
+        for bp in ev.bend_points:
+            t_ms = max(0.0, min(ev.duration_ms, bp.offset_ms))
+            pts.append((t_ms, bp.semitones))
+        pts.append((ev.duration_ms, pts[-1][1]))
+
+        top_poly = []
+        bot_poly = []
+        half_h = box_h * 0.5
+
+        for idx, (t_ms, semi) in enumerate(pts):
+            abs_ms = ev.start_ms + t_ms
+            if abs_ms < start_ms or abs_ms > end_ms:
+                continue
+            px = left_pad + (abs_ms - start_ms) * px_per_ms
+            cy = base_y_center - semi * semi_to_px
+            if idx > 0:
+                prev_semi = pts[idx - 1][1]
+                prev_cy = base_y_center - prev_semi * semi_to_px
+                top_poly.append((px, prev_cy - half_h))
+                bot_poly.append((px, prev_cy + half_h))
+            top_poly.append((px, cy - half_h))
+            bot_poly.append((px, cy + half_h))
+
+        if len(top_poly) < 2:
+            vis_s = max(ev.start_ms, start_ms)
+            vis_e = min(ev.start_ms + ev.duration_ms, end_ms)
+            x1 = left_pad + (vis_s - start_ms) * px_per_ms
+            x2 = max(x1 + 4.0, left_pad + (vis_e - start_ms) * px_per_ms)
+            p = QPainterPath()
+            p.addRoundedRect(QRectF(x1, base_y_center - half_h, x2 - x1, box_h), 2.5, 2.5)
+            return p
+
+        path = QPainterPath()
+        path.moveTo(top_poly[0][0], top_poly[0][1])
+        for px, py in top_poly[1:]:
+            path.lineTo(px, py)
+        for px, py in reversed(bot_poly):
+            path.lineTo(px, py)
+        path.closeSubpath()
+        return path
+
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -392,7 +446,10 @@ class ModernTabCanvas(QWidget):
         h = float(self.height())
         header_h = max(26, int(self.row_height * 1.25))
 
-        start_ms = self.view_start_ms
+        # Фіксуємо єдиний знімок часу та координати початку вікна на весь кадр,
+        # щоб полотно, тактові лінії на лінійці та курсор часу були синхронізовані до субпікселя
+        start_ms = float(self.view_start_ms)
+        cur_playhead_ms = float(self.playhead_ms)
         end_ms = start_ms + self.get_visible_duration_ms() + 100.0
 
         painter.save()
@@ -406,7 +463,8 @@ class ModernTabCanvas(QWidget):
             px_per_ms=self.px_per_ms,
             row_height=self.row_height,
             font_px=int(self.tab_font_size * 1.3),
-            is_printing=False
+            is_printing=False,
+            override_playhead_ms=cur_playhead_ms
         )
         painter.restore()
 
@@ -427,10 +485,10 @@ class ModernTabCanvas(QWidget):
                 )
             if self.left_margin <= lx1 <= w:
                 painter.setPen(QPen(QColor("#2ECC71"), 1.6, Qt.PenStyle.DashLine))
-                painter.drawLine(int(lx1), header_h, int(lx1), int(h))
+                painter.drawLine(int(round(lx1)), header_h, int(round(lx1)), int(h))
             if self.left_margin <= lx2 <= w:
                 painter.setPen(QPen(QColor("#E67E22"), 1.6, Qt.PenStyle.DashLine))
-                painter.drawLine(int(lx2), header_h, int(lx2), int(h))
+                painter.drawLine(int(round(lx2)), header_h, int(round(lx2)), int(h))
 
         header_bg = QColor(self.theme["bg"])
         header_bg.setAlpha(248)
@@ -472,14 +530,15 @@ class ModernTabCanvas(QWidget):
 
             bx = self.left_margin + (m.ms - start_ms) * self.px_per_ms
             next_bx = self.left_margin + (next_ms - start_ms) * self.px_per_ms
+            bx_px = int(round(bx))
 
             if bx >= self.left_margin - 2:
                 painter.setPen(QPen(self.theme["bar_line"], 1.5))
-                painter.drawLine(int(bx), 2, int(bx), header_h - 2)
+                painter.drawLine(bx_px, 2, bx_px, header_h - 2)
 
                 painter.setPen(QPen(self.theme["bar_text"]))
                 label = f"{m.bar_number}" + (f" ({m.numerator}/{m.denominator})" if m.is_signature_change and m.bar_number > 1 else "")
-                painter.drawText(int(bx + 5), int(header_h * 0.72), label)
+                painter.drawText(bx_px + 5, int(header_h * 0.72), label)
 
             beats = max(1, m.numerator)
             bar_w = next_bx - bx
@@ -491,7 +550,7 @@ class ModernTabCanvas(QWidget):
                         continue
                     tick_top = header_h - (10 if (beats % 2 == 0 and b == beats // 2) else 6)
                     painter.setPen(sub_pen)
-                    painter.drawLine(int(sub_x), int(tick_top), int(sub_x), header_h - 2)
+                    painter.drawLine(int(round(sub_x)), int(tick_top), int(round(sub_x)), header_h - 2)
 
         if not self.project.notes:
             hint_rect = QRectF(self.left_margin, header_h, w - self.left_margin, h - header_h)
@@ -499,10 +558,11 @@ class ModernTabCanvas(QWidget):
             painter.setFont(self._make_px_font("Sans", 18, bold=False))
             painter.drawText(hint_rect, Qt.AlignmentFlag.AlignCenter, self.empty_hint_text)
 
-        px = self.left_margin + (self.playhead_ms - start_ms) * self.px_per_ms
+        px = self.left_margin + (cur_playhead_ms - start_ms) * self.px_per_ms
         if self.left_margin - 2 <= px <= w + 2:
+            px_int = int(round(px))
             painter.setPen(QPen(self.theme["playhead"], 2.4))
-            painter.drawLine(int(px), 0, int(px), int(h))
+            painter.drawLine(px_int, 0, px_int, int(h))
 
     def render_viewport_slice(
         self,
@@ -514,7 +574,8 @@ class ModernTabCanvas(QWidget):
         row_height: float,
         font_px: int,
         is_printing: bool = False,
-        diatonic_bounds: tuple[int, int] | None = None
+        diatonic_bounds: tuple[int, int] | None = None,
+        override_playhead_ms: float | None = None
     ):
         bg_color = QColor("#FFFFFF") if is_printing else self.theme["bg"]
         staff_color = QColor("#2C3E50") if is_printing else self.theme["staff_line"]
@@ -572,19 +633,20 @@ class ModernTabCanvas(QWidget):
 
             bx = left_pad + (m.ms - start_ms) * px_per_ms
             next_bx = left_pad + (next_ms - start_ms) * px_per_ms
+            bx_px = int(round(bx))
 
             if bx >= left_pad - 2 and bx <= right_edge:
                 painter.setPen(QPen(bar_color, 1.5 if m.is_signature_change else 1.1))
-                painter.drawLine(int(bx), int(origin_y), int(bx), int(target_rect.bottom()))
+                painter.drawLine(bx_px, int(origin_y), bx_px, int(target_rect.bottom()))
 
                 if is_printing:
                     painter.setPen(QPen(bar_text_color))
-                    painter.drawText(int(bx + 5), int(origin_y + 18), f"{self.bar_label_prefix} {m.bar_number}")
+                    painter.drawText(bx_px + 5, int(origin_y + 18), f"{self.bar_label_prefix} {m.bar_number}")
 
                 if m.is_signature_change or abs(m.ms - start_ms) < 5.0:
                     painter.setFont(self._make_px_font("Serif", 15 if is_printing else max(12, int(row_height * 0.85)), bold=True))
                     y_sig = top_offset + 16
-                    painter.drawText(int(bx + 6), int(y_sig), f"{m.numerator}/{m.denominator}")
+                    painter.drawText(bx_px + 6, int(y_sig), f"{m.numerator}/{m.denominator}")
                     painter.setFont(bar_font)
 
             beats = max(1, m.numerator)
@@ -601,14 +663,14 @@ class ModernTabCanvas(QWidget):
                         Qt.PenStyle.DashLine if is_half_bar else Qt.PenStyle.DotLine
                     )
                     painter.setPen(pen)
-                    painter.drawLine(int(sub_x), int(origin_y + 22), int(sub_x), int(target_rect.bottom()))
+                    painter.drawLine(int(round(sub_x)), int(origin_y + 22), int(round(sub_x)), int(target_rect.bottom()))
 
         tab_font = self._make_px_font(self.tab_font_family, font_px, bold=True)
         acc_font = self._make_px_font("Sans", max(10, int(font_px * 0.78)), bold=True)
         fm = QFontMetrics(tab_font)
         box_h = max(row_height * self.tab_height_scale, fm.height() + 3)
 
-        cur_ms = self.playhead_ms
+        cur_ms = override_playhead_ms if override_playhead_ms is not None else self.playhead_ms
         items = []
         notes_list = self.project.notes
         start_note_idx = self._get_note_search_range(start_ms)
@@ -649,9 +711,23 @@ class ModernTabCanvas(QWidget):
                 self._tab_cache[t_key] = tab_info
             label = tab_info["label"]
             playable = tab_info["playable"]
+            action = tab_info["action"]
+
+            if getattr(ev, "bend_points", None):
+                peak_bp = max(ev.bend_points, key=lambda b: abs(b.semitones))
+                semi_delta = int(round(peak_bp.semitones))
+                if semi_delta != 0:
+                    bent_midi = max(21, min(108, ev.note + semi_delta))
+                    bent_info = HarmonicaMapper.get_tab(
+                        bent_midi, self.harp_type, self.harp_key, self.tab_display_mode, prefer_flats=note_prefer_flats
+                    )
+                    if bent_info["label"] != label:
+                        label = f"{label}→{bent_info['label']}"
+                    if self.color_mode == "action" and action in ("blow", "draw"):
+                        action = "draw_bend" if semi_delta < 0 else "blow_bend"
+
             min_label_w = fm.horizontalAdvance(label) + 6
             dur_w = (vis_end - vis_start) * px_per_ms
-            # Точна візуальна ширина прямокутника відповідає реальній тривалості ноти (мінімум 4 px)
             raw_w = max(4.0, dur_w)
 
             is_hi = (self.highlighted_track is None or ev.track_idx == self.highlighted_track)
@@ -663,10 +739,9 @@ class ModernTabCanvas(QWidget):
 
             items.append([
                 ev, x, y, raw_w, min_label_w, label, playable,
-                tab_info["action"], accidental, is_hi, is_active, min_label_w
+                action, accidental, is_hi, is_active, min_label_w
             ])
 
-        # Обмежуємо ширину тексту, якщо одразу праворуч на тій самій висоті йде інша нота
         for i in range(len(items)):
             x, y, raw_w, _, _, _, _, _, _, is_active, _ = items[i][1:]
             text_clip_w = items[i][11]
@@ -684,7 +759,6 @@ class ModernTabCanvas(QWidget):
         if not is_printing:
             items.sort(key=lambda it: (1 if it[10] else 0, 1 if it[9] else 0))
 
-        base_text_color = QColor("#111111") if is_printing else self.theme["text"]
         painter.setFont(tab_font)
 
         for ev, x, y, raw_w, min_label_w, label, playable, action, accidental, is_hi, is_active, badge_w in items:
@@ -726,12 +800,18 @@ class ModernTabCanvas(QWidget):
                     b_col.setAlphaF(block_color.alphaF())
                     border_pen = QPen(b_col, 1.0, Qt.PenStyle.DashLine)
 
-            rect = QRectF(x, y, raw_w, box_h)
             painter.setBrush(QBrush(block_color))
             painter.setPen(border_pen)
-            if is_printing:
-                painter.drawRect(rect)
+            if getattr(ev, "bend_points", None):
+                y_center = y + box_h / 2.0
+                bend_path = self._build_bent_note_path(
+                    ev, start_ms, end_ms, left_pad, px_per_ms, y_center, box_h, row_height
+                )
+                painter.drawPath(bend_path)
+            elif is_printing:
+                painter.drawRect(QRectF(x, y, raw_w, box_h))
             else:
+                rect = QRectF(x, y, raw_w, box_h)
                 painter.drawRoundedRect(rect, 2.5 if raw_w >= 8.0 else 1.0, 2.5 if raw_w >= 8.0 else 1.0)
 
             if accidental and is_hi:
@@ -750,23 +830,19 @@ class ModernTabCanvas(QWidget):
             is_light_canvas = is_printing or (self.theme["bg"].lightnessF() > 0.55)
             txt_alpha = (0.43 if not is_hi else (1.0 if (playable or is_active) else 0.78)) * track_opacity
 
-            # Колір тексту всередині кольорового прямокутника (залежить від яскравості самого блоку)
             inside_color = QColor("#111111") if (is_printing or block_color.lightnessF() > 0.68) else QColor("#FFFFFF")
             inside_color.setAlphaF(txt_alpha)
 
-            # Колір тексту, який виступає за межі короткого прямокутника на фон канвасу
             outside_color = QColor("#111418") if is_light_canvas else QColor("#FFFFFF")
             outside_color.setAlphaF(txt_alpha)
 
             if label_w > raw_w + 0.5 and inside_color != outside_color:
-                # 1. Малюємо частину тексту всередині прямокутника ноти
                 painter.save()
                 painter.setClipRect(QRectF(x, y, raw_w, box_h))
                 painter.setPen(QPen(inside_color))
                 painter.drawText(text_rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, label)
                 painter.restore()
 
-                # 2. Малюємо виступаючий "хвіст" тексту праворуч від прямокутника контрастним до фону кольором
                 painter.save()
                 painter.setClipRect(QRectF(x + raw_w, y, label_w - raw_w, box_h))
                 if not is_printing and is_hi:
