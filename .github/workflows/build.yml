@@ -30,6 +30,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          lfs: true
 
       - name: Set up Python 3.11
         uses: actions/setup-python@v5
@@ -42,7 +44,9 @@ jobs:
             sudo apt-get update
             sudo apt-get install -y libfluidsynth3 fluid-soundfont-gm libasound2-dev
             mkdir -p assets
-            cp /usr/share/sounds/sf2/FluidR3_GM.sf2 assets/ || true
+            if [ ! -f assets/FluidR3_GM.sf2 ]; then
+              cp /usr/share/sounds/sf2/FluidR3_GM.sf2 assets/ || true
+            fi
           elif [ "$RUNNER_OS" == "macOS" ]; then
             brew install fluid-synth
           fi
@@ -57,6 +61,7 @@ jobs:
         run: |
           mkdir -p assets
           pyinstaller --noconfirm --onefile --windowed --add-data "assets${{ matrix.sep }}assets" --name "HarmoTab" main.py
+        shell: bash
 
       - name: Upload Release Artifact
         uses: actions/upload-artifact@v4
