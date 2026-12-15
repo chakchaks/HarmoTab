@@ -637,9 +637,10 @@ class ModernTabCanvas(QWidget):
                 self._tab_cache[t_key] = tab_info
             label = tab_info["label"]
             playable = tab_info["playable"]
-            min_label_w = fm.horizontalAdvance(label) + 9
+            min_label_w = fm.horizontalAdvance(label) + 6
             dur_w = (vis_end - vis_start) * px_per_ms
-            raw_w = max(dur_w, min(min_label_w, 24.0))
+            # Точна візуальна ширина прямокутника відповідає реальній тривалості ноти (мінімум 4 px)
+            raw_w = max(4.0, dur_w)
 
             is_hi = (self.highlighted_track is None or ev.track_idx == self.highlighted_track)
             is_active = (
@@ -650,24 +651,23 @@ class ModernTabCanvas(QWidget):
 
             items.append([
                 ev, x, y, raw_w, min_label_w, label, playable,
-                tab_info["action"], accidental, is_hi, is_active, max(raw_w, min_label_w)
+                tab_info["action"], accidental, is_hi, is_active, min_label_w
             ])
 
+        # Обмежуємо ширину тексту, якщо одразу праворуч на тій самій висоті йде інша нота
         for i in range(len(items)):
             x, y, raw_w, _, _, _, _, _, _, is_active, _ = items[i][1:]
-            if is_active:
-                continue
-            badge_w = items[i][11]
+            text_clip_w = items[i][11]
             for j in range(i + 1, len(items)):
                 nx, ny = items[j][1], items[j][2]
                 if abs(ny - y) < box_h * 0.7:
-                    if nx > x and nx - x < badge_w:
-                        badge_w = max(raw_w, nx - x - 1)
+                    if nx > x and (nx - x) < text_clip_w:
+                        text_clip_w = max(raw_w, nx - x - 2)
                     if nx > x:
                         break
-                if nx - x > badge_w + 30:
+                if nx - x > text_clip_w + 30:
                     break
-            items[i][11] = badge_w
+            items[i][11] = text_clip_w
 
         if not is_printing:
             items.sort(key=lambda it: (1 if it[10] else 0, 1 if it[9] else 0))
@@ -714,14 +714,13 @@ class ModernTabCanvas(QWidget):
                     b_col.setAlphaF(block_color.alphaF())
                     border_pen = QPen(b_col, 1.0, Qt.PenStyle.DashLine)
 
-            draw_w = max(raw_w, badge_w)
-            rect = QRectF(x, y, draw_w, box_h)
+            rect = QRectF(x, y, raw_w, box_h)
             painter.setBrush(QBrush(block_color))
             painter.setPen(border_pen)
             if is_printing:
                 painter.drawRect(rect)
             else:
-                painter.drawRoundedRect(rect, 3, 3)
+                painter.drawRoundedRect(rect, 2.5 if raw_w >= 8.0 else 1.0, 2.5 if raw_w >= 8.0 else 1.0)
 
             if accidental and is_hi:
                 painter.setFont(acc_font)
@@ -731,13 +730,20 @@ class ModernTabCanvas(QWidget):
                 painter.drawText(int(x + 1), int(y - 2), accidental)
                 painter.setFont(tab_font)
 
+            label_w = max(raw_w, badge_w)
+            clip_rect = QRectF(x, y, label_w, box_h)
             painter.save()
-            painter.setClipRect(rect)
-            text_rect = QRectF(x + 3, y, draw_w - 4, box_h)
-            if not is_printing and playable and is_hi:
-                sh_c = QColor(0, 0, 0, int(170 * track_opacity))
+            painter.setClipRect(clip_rect)
+            text_x = x + (3.0 if raw_w >= 10.0 else 1.5)
+            text_rect = QRectF(text_x, y, max(2.0, label_w - (text_x - x)), box_h)
+
+            if not is_printing and is_hi:
+                # Контрастна підкладка/тінь під текстом, щоб символ читався навіть коли виходить за вузький блок ноти
+                sh_c = QColor(self.theme["bg"])
+                sh_c.setAlpha(int(215 * track_opacity))
                 painter.setPen(QPen(sh_c))
-                painter.drawText(text_rect.translated(1, 1), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, label)
+                for dx, dy in ((1, 1), (-1, 0), (1, 0), (0, 1), (0, -1)):
+                    painter.drawText(text_rect.translated(dx, dy), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, label)
 
             txt_c = QColor(base_text_color)
             txt_alpha = (0.43 if not is_hi else (1.0 if (playable or is_active) else 0.72)) * track_opacity

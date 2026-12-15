@@ -651,7 +651,8 @@ class HarmoTabApp(QMainWindow):
             self.canvas.setFocus()
 
         if etype in (QEvent.Type.ShortcutOverride, QEvent.Type.KeyPress):
-            if event.key() == Qt.Key.Key_Space:
+            key = event.key()
+            if key == Qt.Key.Key_Space:
                 fw = QApplication.focusWidget()
                 if fw is not None and fw is not self.canvas:
                     fw.clearFocus()
@@ -662,6 +663,22 @@ class HarmoTabApp(QMainWindow):
                 if not event.isAutoRepeat():
                     self.toggle_play()
                 return True
+
+            if key in (Qt.Key.Key_Left, Qt.Key.Key_Right):
+                if (not self.engine.is_playing()) or (self.scroll_mode == "off"):
+                    fw = QApplication.focusWidget()
+                    if fw is not None and fw is not self.canvas:
+                        fw.clearFocus()
+                        self.canvas.setFocus()
+                    if etype == QEvent.Type.ShortcutOverride:
+                        event.accept()
+                        return True
+                    vis_ms = self.canvas.get_visible_duration_ms()
+                    step_ratio = 0.45 if (event.modifiers() & Qt.KeyboardModifier.ShiftModifier) else 0.14
+                    delta_ms = vis_ms * step_ratio * (-1.0 if key == Qt.Key.Key_Left else 1.0)
+                    self.canvas.set_view_start_ms(self.canvas.view_start_ms + delta_ms)
+                    self._sync_scrollbars()
+                    return True
 
         return super().eventFilter(obj, event)
 
