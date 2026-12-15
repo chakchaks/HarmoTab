@@ -15,9 +15,21 @@ class KaraokeBarWidget(QWidget):
         self.current_ms = 0.0
         self.setFixedHeight(32)
 
+    def _find_active_idx(self, ms: float) -> int:
+        active_idx = -1
+        for i, ev in enumerate(self.project.lyrics):
+            if ev.ms <= ms + 40.0:
+                active_idx = i
+            else:
+                break
+        return active_idx
+
     def set_time_ms(self, ms: float):
+        old_idx = self._find_active_idx(self.current_ms)
         self.current_ms = ms
-        self.update()
+        new_idx = self._find_active_idx(ms)
+        if new_idx != old_idx:
+            self.update()
 
     def paintEvent(self, event):
         painter = QPainter(self)
@@ -206,8 +218,12 @@ class ModernTabCanvas(QWidget):
             "text": QColor("#FFFFFF"),
             "playhead": QColor("#FF4757")
         }
+        self._tab_cache: dict[tuple[int, str, str, str], dict] = {}
+        self._staff_cache: dict[tuple[int, bool], tuple[int, str]] = {}
 
     def invalidate_cache(self):
+        self._tab_cache.clear()
+        self._staff_cache.clear()
         self.update()
 
     def set_highlighted_track(self, track_idx: int | None):
@@ -576,7 +592,12 @@ class ModernTabCanvas(QWidget):
                 continue
             if ev.start_ms + ev.duration_ms < start_ms or ev.start_ms > end_ms:
                 continue
-            d_idx, accidental = HarmonicaMapper.get_staff_position(ev.note, prefer_flats=prefer_flats)
+            s_key = (ev.note, prefer_flats)
+            staff_pos = self._staff_cache.get(s_key)
+            if staff_pos is None:
+                staff_pos = HarmonicaMapper.get_staff_position(ev.note, prefer_flats=prefer_flats)
+                self._staff_cache[s_key] = staff_pos
+            d_idx, accidental = staff_pos
             if not (min_d <= d_idx <= max_d):
                 continue
 
@@ -586,9 +607,13 @@ class ModernTabCanvas(QWidget):
             y_center = (max_d - d_idx) * row_height + top_offset + row_height / 2
             y = y_center - box_h / 2
 
-            tab_info = HarmonicaMapper.get_tab(
-                ev.note, self.harp_type, self.harp_key, self.tab_display_mode
-            )
+            t_key = (ev.note, self.harp_type, self.harp_key, self.tab_display_mode)
+            tab_info = self._tab_cache.get(t_key)
+            if tab_info is None:
+                tab_info = HarmonicaMapper.get_tab(
+                    ev.note, self.harp_type, self.harp_key, self.tab_display_mode
+                )
+                self._tab_cache[t_key] = tab_info
             label = tab_info["label"]
             playable = tab_info["playable"]
             min_label_w = fm.horizontalAdvance(label) + 9

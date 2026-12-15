@@ -2,6 +2,7 @@ import os
 import sys
 import time
 import threading
+import bisect
 import mido
 
 if sys.platform == "win32":
@@ -432,9 +433,13 @@ class ReliableAudioEngine:
         self._base_ms = 0.0
         self._start_perf = 0.0
         self._lock = threading.Lock()
+        self._wake_event = threading.Event()
         self._stop_flag = False
         self._outport = None
         self._fs = None
+        self._note_starts: list[float] = []
+        self._notes_ref = None
+        self._notes_len = -1
 
         self._init_backend()
         self._thread = threading.Thread(target=self._loop, daemon=True)
@@ -596,6 +601,7 @@ class ReliableAudioEngine:
         with self._lock:
             self._start_perf = time.perf_counter()
             self._playing = True
+        self._wake_event.set()
 
     def pause(self):
         if not self._playing:
@@ -619,6 +625,13 @@ class ReliableAudioEngine:
             elif self._outport:
                 self._outport.send(mido.Message("control_change", channel=ch, control=123, value=0))
 
+    def _ensure_note_index(self):
+        notes = self.project.notes
+        if notes is not self._notes_ref or len(notes) != self._notes_len:
+            self._notes_ref = notes
+            self._notes_len = len(notes)
+            self._note_starts = [ev.start_ms for ev in notes]
+
     def _loop(self):
         prev_ms = 0.0
         active_end_times: dict[tuple[int, int, int], float] = {}
@@ -629,7 +642,8 @@ class ReliableAudioEngine:
                 active_end_times.clear()
                 last_beat_idx = -1
                 prev_ms = self._base_ms
-                time.sleep(0.008)
+                self._wake_event.clear()
+                self._wake_event.wait(timeout=0.25)
                 continue
 
             cur_ms = self.get_current_ms()
@@ -638,6 +652,10 @@ class ReliableAudioEngine:
                 last_beat_idx = -1
                 prev_ms = cur_ms
 
+            self._ensure_note_index()
+            notes = self.project.notes
+            start_idx = bisect.bisect_left(self._note_starts, prev_ms)
+
             with self._lock:
                 to_release = [k for k, end_ms in active_end_times.items() if cur_ms >= end_ms]
                 for k in to_release:
@@ -645,9 +663,8 @@ class ReliableAudioEngine:
                     self._send_note_off(ch, note)
                     del active_end_times[k]
 
-                for ev in self.project.notes:
-                    if ev.start_ms < prev_ms:
-                        continue
+                for idx in range(start_idx, len(notes)):
+                    ev = notes[idx]
                     if ev.start_ms > cur_ms:
                         break
                     if ev.track_idx not in self.project.audible_tracks:
@@ -658,10 +675,6 @@ class ReliableAudioEngine:
                         continue
 
                     ch = self.project.track_channels.get(ev.track_idx, ev.channel)
-                    prog = self.override_program if self.override_program is not None else self.project.track_programs.get(ev.track_idx, 0)
-                    self._send_program(ch, prog)
-                    self._send_cc_volume(ch, vol_127)
-
                     self._send_note_on(ch, ev.note, ev.velocity)
                     active_end_times[(ev.track_idx, ch, ev.note)] = ev.start_ms + ev.duration_ms
 
@@ -676,11 +689,12 @@ class ReliableAudioEngine:
                         active_end_times[(-1, 9, 76 if strong else 77)] = cur_ms + 55.0
 
             prev_ms = cur_ms
-            time.sleep(0.004)
+            time.sleep(0.010)
 
     def shutdown(self):
         self._stop_flag = True
         self._playing = False
+        self._wake_event.set()
         with self._lock:
             self._all_notes_off()
         if self._fs:

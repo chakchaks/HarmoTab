@@ -474,9 +474,9 @@ class HarmoTabApp(QMainWindow):
         self._count_in_timer.setTimerType(Qt.TimerType.PreciseTimer)
         self._count_in_timer.timeout.connect(self._on_count_in_tick)
 
+        self._was_maximized_before_fs = False
         self.ui_timer = QTimer()
-        self.ui_timer.setTimerType(Qt.TimerType.PreciseTimer)
-        self.ui_timer.setInterval(16)
+        self.ui_timer.setInterval(33)
         self.ui_timer.timeout.connect(self.on_tick)
 
         self.init_ui()
@@ -1436,10 +1436,29 @@ class HarmoTabApp(QMainWindow):
         QTimer.singleShot(10, self._sync_scrollbars)
 
     def toggle_fullscreen(self, full: bool):
+        QTimer.singleShot(0, lambda: self._apply_fullscreen_state(full))
+
+    def _apply_fullscreen_state(self, full: bool):
         if full:
-            self.showFullScreen()
+            if not self.isFullScreen():
+                self._was_maximized_before_fs = self.isMaximized()
+                self.showFullScreen()
         else:
-            self.showNormal()
+            if self.isFullScreen():
+                if self._was_maximized_before_fs:
+                    self.showMaximized()
+                else:
+                    self.showNormal()
+        QTimer.singleShot(30, self._sync_scrollbars)
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.WindowStateChange:
+            is_fs = self.isFullScreen()
+            if hasattr(self, "btn_fullscreen") and self.btn_fullscreen.isChecked() != is_fs:
+                self.btn_fullscreen.blockSignals(True)
+                self.btn_fullscreen.setChecked(is_fs)
+                self.btn_fullscreen.blockSignals(False)
 
     def on_scroll_mode_changed(self):
         self.scroll_mode = self.scroll_mode_combo.currentData()
