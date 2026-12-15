@@ -50,8 +50,8 @@ jobs:
           elif [ "$RUNNER_OS" == "macOS" ]; then
             brew install fluid-synth
           elif [ "$RUNNER_OS" == "Windows" ]; then
-            curl -L -o fluidsynth.zip https://github.com/FluidSynth/fluidsynth/releases/download/v2.3.6/fluidsynth-2.3.6-win10-x64.zip
-            unzip -q fluidsynth.zip -d fluidsynth_win
+            curl -fL -o fluidsynth.zip https://github.com/FluidSynth/fluidsynth/releases/download/v2.3.6/fluidsynth-2.3.6-win10-x64.zip
+            python -c "import zipfile; zipfile.ZipFile('fluidsynth.zip').extractall('fluidsynth_win')"
             mkdir -p assets/fluidsynth_bin
             cp fluidsynth_win/bin/*.dll assets/fluidsynth_bin/
           fi
