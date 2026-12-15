@@ -4,6 +4,17 @@ import time
 import threading
 import mido
 
+if sys.platform == "win32":
+    base_dir = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
+    for sub in ("", "assets", os.path.join("assets", "fluidsynth_bin")):
+        dll_dir = os.path.join(base_dir, sub) if sub else base_dir
+        if os.path.isdir(dll_dir):
+            try:
+                os.add_dll_directory(dll_dir)
+            except Exception:
+                pass
+            os.environ["PATH"] = dll_dir + os.pathsep + os.environ.get("PATH", "")
+
 
 GM_INSTRUMENTS = [
     "0: Acoustic Grand Piano", "1: Bright Acoustic Piano", "2: Electric Grand Piano",

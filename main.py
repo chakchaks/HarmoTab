@@ -8,9 +8,9 @@ from PyQt6.QtWidgets import (
     QFontComboBox, QSpinBox, QToolBar, QGridLayout, QAbstractItemView,
     QMessageBox, QDialog, QFormLayout, QDialogButtonBox, QSizePolicy
 )
-from PyQt6.QtCore import Qt, QTimer, pyqtSignal, QEvent, QSettings, QByteArray, QStandardPaths
+from PyQt6.QtCore import Qt, QTimer, pyqtSignal, QEvent, QSettings, QByteArray, QStandardPaths, QMarginsF
 from PyQt6.QtPrintSupport import QPrinter, QPrintDialog
-from PyQt6.QtGui import QColor, QAction, QBrush, QFont, QKeySequence, QActionGroup
+from PyQt6.QtGui import QColor, QAction, QBrush, QFont, QKeySequence, QActionGroup, QPageLayout, QPageSize, QPdfWriter
 from midi_engine import MidiProject, ReliableAudioEngine, GM_INSTRUMENTS
 from harmonica_models import HarmonicaMapper
 from canvas_widget import ModernTabCanvas, TimelineMinimapBar, KaraokeBarWidget
@@ -23,7 +23,9 @@ BUILTIN_TRANSLATIONS = {
         "btn_file": "📂 Файл",
         "btn_file_tip": "Меню файлу: Відкрити, Друк, Останні файли, Вихід",
         "act_open": "📂 Відкрити MIDI / KAR...",
-        "act_print": "🖨 PDF / Друк...",
+        "act_export_pdf": "📄 Експорт у PDF...",
+        "act_print": "🖨 Друк...",
+        "dlg_pdf_title": "Зберегти табулатуру у PDF",
         "act_recent_empty": "(Немає останніх файлів)",
         "act_clear_recent": "Очистити список останніх",
         "act_exit": "🚪 Вихід",
@@ -118,7 +120,9 @@ BUILTIN_TRANSLATIONS = {
         "btn_file": "📂 File",
         "btn_file_tip": "File menu: Open, Print, Recent files, Exit",
         "act_open": "📂 Open MIDI / KAR...",
-        "act_print": "🖨 PDF / Print...",
+        "act_export_pdf": "📄 Export to PDF...",
+        "act_print": "🖨 Print...",
+        "dlg_pdf_title": "Save Tablature as PDF",
         "act_recent_empty": "(No recent files)",
         "act_clear_recent": "Clear recent files",
         "act_exit": "🚪 Exit",
@@ -579,6 +583,11 @@ class HarmoTabApp(QMainWindow):
         self.act_open.setShortcut(QKeySequence("Ctrl+O"))
         self.act_open.triggered.connect(self.open_file)
         self.file_menu.addAction(self.act_open)
+
+        self.act_export_pdf = QAction(self.tr_text("act_export_pdf"), self)
+        self.act_export_pdf.setShortcut(QKeySequence("Ctrl+E"))
+        self.act_export_pdf.triggered.connect(self.export_pdf_file)
+        self.file_menu.addAction(self.act_export_pdf)
 
         self.act_print = QAction(self.tr_text("act_print"), self)
         self.act_print.setShortcut(QKeySequence("Ctrl+P"))
@@ -1897,8 +1906,26 @@ class HarmoTabApp(QMainWindow):
         self._sync_scrollbars()
         self.canvas.update()
 
+    def export_pdf_file(self):
+        path, _ = QFileDialog.getSaveFileName(
+            self, self.tr_text("dlg_pdf_title"), "HarmoTab.pdf", "PDF (*.pdf)"
+        )
+        if path:
+            if not path.lower().endswith(".pdf"):
+                path += ".pdf"
+            writer = QPdfWriter(path)
+            writer.setPageOrientation(QPageLayout.Orientation.Landscape)
+            writer.setPageSize(QPageSize(QPageSize.PageSizeId.A4))
+            writer.setPageMargins(QMarginsF(10, 10, 10, 10), QPageLayout.Unit.Millimeter)
+            writer.setResolution(300)
+            self.canvas.export_multipage_pdf(writer)
+        self.canvas.setFocus()
+
     def print_tabs(self):
         printer = QPrinter(QPrinter.PrinterMode.HighResolution)
+        printer.setPageOrientation(QPageLayout.Orientation.Landscape)
+        printer.setPageSize(QPageSize(QPageSize.PageSizeId.A4))
+        printer.setPageMargins(QMarginsF(10, 10, 10, 10), QPageLayout.Unit.Millimeter)
         dialog = QPrintDialog(printer, self)
         if dialog.exec() == QPrintDialog.DialogCode.Accepted:
             self.canvas.export_multipage_pdf(printer)

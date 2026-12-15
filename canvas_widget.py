@@ -718,12 +718,10 @@ class ModernTabCanvas(QWidget):
 
         painter.restore()
 
-    def export_multipage_pdf(self, printer: QPrinter):
-        printer.setPageOrientation(QPageLayout.Orientation.Landscape)
-        printer.setPageSize(QPageSize(QPageSize.PageSizeId.A4))
-        printer.setPageMargins(QMarginsF(10, 10, 10, 10), QPageLayout.Unit.Millimeter)
-
-        painter = QPainter(printer)
+    def export_multipage_pdf(self, device) -> bool:
+        painter = QPainter()
+        if not painter.begin(device):
+            return False
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
 
         virtual_w = 1600
@@ -733,7 +731,7 @@ class ModernTabCanvas(QWidget):
         visible_notes = [n for n in self.project.notes if n.track_idx in self.project.visible_tracks]
         if not visible_notes or not self.project.measures:
             painter.end()
-            return
+            return True
 
         prefer_flats = self.harp_key in HarmonicaMapper.FLAT_KEYS
         d_indices = [HarmonicaMapper.get_staff_position(n.note, prefer_flats)[0] for n in visible_notes]
@@ -807,3 +805,4 @@ class ModernTabCanvas(QWidget):
             painter.drawRect(content_rect)
 
         painter.end()
+        return True

@@ -38,7 +38,7 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: Install system FluidSynth library (Linux/macOS)
+      - name: Install system FluidSynth library (Linux/macOS/Windows)
         run: |
           if [ "$RUNNER_OS" == "Linux" ]; then
             sudo apt-get update
@@ -49,6 +49,11 @@ jobs:
             fi
           elif [ "$RUNNER_OS" == "macOS" ]; then
             brew install fluid-synth
+          elif [ "$RUNNER_OS" == "Windows" ]; then
+            curl -L -o fluidsynth.zip https://github.com/FluidSynth/fluidsynth/releases/download/v2.3.6/fluidsynth-2.3.6-win10-x64.zip
+            unzip -q fluidsynth.zip -d fluidsynth_win
+            mkdir -p assets/fluidsynth_bin
+            cp fluidsynth_win/bin/*.dll assets/fluidsynth_bin/
           fi
         shell: bash
 
@@ -56,11 +61,19 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
+          if [ "$RUNNER_OS" == "Windows" ]; then
+            pip install python-rtmidi
+          fi
+        shell: bash
 
       - name: Build binary with PyInstaller
         run: |
           mkdir -p assets
-          pyinstaller --noconfirm --onefile --windowed --add-data "assets${{ matrix.sep }}assets" --name "HarmoTab" main.py
+          EXTRA_ARGS=""
+          if [ "$RUNNER_OS" == "Windows" ]; then
+            EXTRA_ARGS='--add-binary "assets/fluidsynth_bin/*.dll;."'
+          fi
+          eval pyinstaller --noconfirm --onefile --windowed --add-data \"assets${{ matrix.sep }}assets\" $EXTRA_ARGS --name \"HarmoTab\" main.py
         shell: bash
 
       - name: Upload Release Artifact

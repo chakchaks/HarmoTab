@@ -5,8 +5,13 @@ class HarmonicaMapper:
         "Richter Diatonic (10 holes)",
         "Paddy Richter (10 holes)",
         "Country Tuned (10 holes)",
+        "Melody Maker (10 holes)",
+        "Natural Minor (10 holes)",
+        "Harmonic Minor (10 holes)",
         "Chromatic (12 holes, Solo)",
+        "Chromatic (14 holes, Solo)",
         "Chromatic (16 holes, Solo)",
+        "Tremolo (24 holes, Solo)",
     ]
 
     KEY_SHIFTS = {
@@ -97,14 +102,41 @@ class HarmonicaMapper:
         rel = midi_note - base_root
 
         if "Chromatic" in harp_type:
-            start_offset = -12 if "16" in harp_type else 0
-            num_holes = 16 if "16" in harp_type else 12
+            if "16" in harp_type:
+                start_offset = -12  # C3
+                num_holes = 16
+            elif "14" in harp_type:
+                start_offset = -5   # G3 (отвори 1-2: G3..B3, отвори 3-14: C4..D7)
+                num_holes = 14
+            else:
+                start_offset = 0    # C4
+                num_holes = 12
+
             rel_c = rel - start_offset
             max_span = num_holes * 3
             if 0 <= rel_c <= max_span:
-                oct_idx = rel_c // 12
-                pc = rel_c % 12
-                hole_base = oct_idx * 4 + (1 if "16" not in harp_type else -3)
+                if "14" in harp_type:
+                    if rel_c < 5:
+                        low_map = {
+                            0: (1, "+", "blow"),
+                            1: (1, "+<", "slide"),
+                            2: (1, "-", "draw"),
+                            3: (1, "-<", "slide"),
+                            4: (2, "-", "draw"),
+                        }
+                        hole_num, prefix, action = low_map[rel_c]
+                        hole_label = f"{prefix}{hole_num}"
+                        label = cls.midi_to_note_name(midi_note, prefer_flats) if display_mode == "notes" else hole_label
+                        return {"label": label, "playable": True, "action": action}
+                    adj_rel = rel_c - 5
+                    oct_idx = adj_rel // 12
+                    pc = adj_rel % 12
+                    hole_base = 3 + oct_idx * 4
+                else:
+                    oct_idx = rel_c // 12
+                    pc = rel_c % 12
+                    hole_base = 1 + oct_idx * 4
+
                 solo_map = {
                     0: (0, "+", False, "blow"),
                     1: (0, "+<", True, "slide"),
@@ -121,11 +153,29 @@ class HarmonicaMapper:
                 }
                 h_off, prefix, is_slide, action = solo_map[pc]
                 hole_num = hole_base + h_off
-                if hole_num <= 0:
-                    hole_num -= 1
-                hole_label = f"{prefix}{hole_num}"
-                label = cls.midi_to_note_name(midi_note, prefer_flats) if display_mode == "notes" else hole_label
-                return {"label": label, "playable": True, "action": action}
+                if hole_num <= num_holes:
+                    hole_label = f"{prefix}{hole_num}"
+                    label = cls.midi_to_note_name(midi_note, prefer_flats) if display_mode == "notes" else hole_label
+                    return {"label": label, "playable": True, "action": action}
+
+            note_str = cls.midi_to_note_name(midi_note, prefer_flats)
+            label = note_str if display_mode == "notes" else f"[{note_str}]"
+            return {"label": label, "playable": False, "action": "out_of_range"}
+
+        if "Tremolo" in harp_type:
+            if 0 <= rel <= 35:
+                oct_idx = rel // 12
+                pc = rel % 12
+                tremolo_map = {
+                    0: (1, "+"), 2: (2, "-"), 4: (3, "+"), 5: (4, "-"),
+                    7: (5, "+"), 9: (6, "-"), 11: (8, "-")
+                }
+                if pc in tremolo_map:
+                    h_off, sign = tremolo_map[pc]
+                    hole_num = oct_idx * 8 + h_off
+                    hole_label = f"{sign}{hole_num}"
+                    label = cls.midi_to_note_name(midi_note, prefer_flats) if display_mode == "notes" else hole_label
+                    return {"label": label, "playable": True, "action": "blow" if sign == "+" else "draw"}
 
             note_str = cls.midi_to_note_name(midi_note, prefer_flats)
             label = note_str if display_mode == "notes" else f"[{note_str}]"
@@ -138,6 +188,30 @@ class HarmonicaMapper:
         elif "Country" in harp_type:
             mapping[18] = ("-5", "draw")
             mapping[17] = ("-5'", "draw_bend")
+        elif "Melody Maker" in harp_type:
+            mapping[9] = ("+3", "blow")
+            mapping[8] = ("+3'", "blow_bend")
+            mapping[18] = ("-5", "draw")
+            mapping[17] = ("-5'", "draw_bend")
+            mapping[30] = ("-9", "draw")
+        elif "Natural Minor" in harp_type:
+            mapping[3] = ("+2", "blow")
+            mapping[10] = ("-3", "draw")
+            mapping[9] = ("-3'", "draw_bend")
+            mapping[8] = ("-3''", "draw_bend")
+            mapping[15] = ("+5", "blow")
+            mapping[20] = ("-6", "draw")
+            mapping[22] = ("-7", "draw")
+            mapping[27] = ("+8", "blow")
+            mapping[34] = ("+10", "blow")
+        elif "Harmonic Minor" in harp_type:
+            mapping[3] = ("+2", "blow")
+            mapping[10] = ("-3", "draw")
+            mapping[9] = ("-3'", "draw_bend")
+            mapping[15] = ("+5", "blow")
+            mapping[20] = ("-6", "draw")
+            mapping[27] = ("+8", "blow")
+            mapping[34] = ("+10", "blow")
 
         if rel in mapping:
             hole_label, action = mapping[rel]
