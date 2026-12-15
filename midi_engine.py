@@ -437,6 +437,10 @@ class ReliableAudioEngine:
         self._stop_flag = False
         self._outport = None
         self._fs = None
+        self._fs_available = False
+        self._sf_path: str | None = None
+        self.output_id = "auto"
+        self.output_label = "Auto"
         self._note_starts: list[float] = []
         self._notes_ref = None
         self._notes_len = -1
@@ -473,44 +477,120 @@ class ReliableAudioEngine:
         ]
         return next((p for p in sf_candidates if os.path.exists(p)), None)
 
-    def _init_backend(self):
+    def _start_fluidsynth(self) -> bool:
         try:
             import fluidsynth
             sf_path = self._find_soundfont()
-            if sf_path:
-                self._fs = fluidsynth.Synth()
-                if sys.platform.startswith("win"):
-                    drivers = ("wasapi", "dsound", "winmm")
-                elif sys.platform == "darwin":
-                    drivers = ("coreaudio", "portaudio")
-                else:
-                    drivers = ("pulseaudio", "pipewire", "alsa", "jack")
+            if not sf_path:
+                return False
+            fs = fluidsynth.Synth()
+            if sys.platform.startswith("win"):
+                drivers = ("wasapi", "dsound", "winmm")
+            elif sys.platform == "darwin":
+                drivers = ("coreaudio", "portaudio")
+            else:
+                drivers = ("pulseaudio", "pipewire", "alsa", "jack")
 
-                started = False
-                for drv in drivers:
-                    try:
-                        self._fs.start(driver=drv)
-                        started = True
-                        break
-                    except Exception:
-                        continue
-                if not started:
-                    self._fs.start()
+            started = False
+            for drv in drivers:
+                try:
+                    fs.start(driver=drv)
+                    started = True
+                    break
+                except Exception:
+                    continue
+            if not started:
+                fs.start()
 
-                sfid = self._fs.sfload(sf_path)
-                for ch in range(16):
-                    bank = 128 if ch == 9 else 0
-                    self._fs.program_select(ch, sfid, bank, 0)
-                return
+            sfid = fs.sfload(sf_path)
+            for ch in range(16):
+                bank = 128 if ch == 9 else 0
+                fs.program_select(ch, sfid, bank, 0)
+            self._fs = fs
+            self._sf_path = sf_path
+            self._fs_available = True
+            return True
         except Exception:
             self._fs = None
+            return False
 
-        try:
-            ports = mido.get_output_names()
-            if ports:
-                self._outport = mido.open_output(ports[0])
-        except Exception:
+    def _close_outputs(self):
+        self._all_notes_off()
+        if self._fs:
+            try:
+                self._fs.delete()
+            except Exception:
+                pass
+            self._fs = None
+        if self._outport:
+            try:
+                self._outport.close()
+            except Exception:
+                pass
             self._outport = None
+
+    def get_available_outputs(self) -> list[tuple[str, str]]:
+        outputs: list[tuple[str, str]] = []
+        if self._fs_available or self._find_soundfont() is not None:
+            try:
+                import fluidsynth  # noqa: F401
+                outputs.append(("fluidsynth", "FluidSynth (Built-in SF2)"))
+            except Exception:
+                pass
+        try:
+            for pname in mido.get_output_names():
+                outputs.append((f"port:{pname}", pname))
+        except Exception:
+            pass
+        if not outputs:
+            outputs.append(("none", "(No MIDI Output)"))
+        return outputs
+
+    def set_output_device(self, device_id: str) -> bool:
+        with self._lock:
+            self._close_outputs()
+            if device_id == "fluidsynth" or (device_id == "auto" and self._start_fluidsynth()):
+                if device_id == "fluidsynth" and not self._start_fluidsynth():
+                    pass
+                else:
+                    self.output_id = "fluidsynth"
+                    self.output_label = "FluidSynth (Built-in SF2)"
+                    for t_idx in self.project.tracks_info:
+                        ch = self.project.track_channels.get(t_idx, 0)
+                        prog = self.override_program if self.override_program is not None else self.project.track_programs.get(t_idx, 0)
+                        vol_127 = self.project.track_volumes.get(t_idx, 100)
+                        self._send_program(ch, prog)
+                        self._send_cc_volume(ch, vol_127)
+                    return True
+
+            target_port = device_id[5:] if device_id.startswith("port:") else None
+            try:
+                ports = mido.get_output_names()
+                chosen = None
+                if target_port and target_port in ports:
+                    chosen = target_port
+                elif ports:
+                    chosen = ports[0]
+                if chosen:
+                    self._outport = mido.open_output(chosen)
+                    self.output_id = f"port:{chosen}"
+                    self.output_label = chosen
+                    for t_idx in self.project.tracks_info:
+                        ch = self.project.track_channels.get(t_idx, 0)
+                        prog = self.override_program if self.override_program is not None else self.project.track_programs.get(t_idx, 0)
+                        vol_127 = self.project.track_volumes.get(t_idx, 100)
+                        self._send_program(ch, prog)
+                        self._send_cc_volume(ch, vol_127)
+                    return True
+            except Exception:
+                self._outport = None
+
+            self.output_id = "none"
+            self.output_label = "(No MIDI Output)"
+            return False
+
+    def _init_backend(self):
+        self.set_output_device("auto")
 
     def _send_note_on(self, ch: int, note: int, vel: int):
         if self._fs:
@@ -689,7 +769,7 @@ class ReliableAudioEngine:
                         active_end_times[(-1, 9, 76 if strong else 77)] = cur_ms + 55.0
 
             prev_ms = cur_ms
-            time.sleep(0.010)
+            time.sleep(0.004)
 
     def shutdown(self):
         self._stop_flag = True

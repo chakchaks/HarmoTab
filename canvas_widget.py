@@ -1,4 +1,5 @@
 import math
+import bisect
 from PyQt6.QtWidgets import QWidget
 from PyQt6.QtGui import QPainter, QColor, QPen, QFont, QBrush, QFontMetrics, QPageLayout, QPageSize
 from PyQt6.QtCore import Qt, QRectF, pyqtSignal, QMarginsF
@@ -220,11 +221,26 @@ class ModernTabCanvas(QWidget):
         }
         self._tab_cache: dict[tuple[int, str, str, str], dict] = {}
         self._staff_cache: dict[tuple[int, bool], tuple[int, str]] = {}
+        self._font_cache: dict[tuple[str, int, bool], QFont] = {}
+        self._notes_ref = None
+        self._notes_len = -1
+        self._note_starts: list[float] = []
+        self._max_note_dur_ms = 2000.0
 
     def invalidate_cache(self):
         self._tab_cache.clear()
         self._staff_cache.clear()
+        self._notes_ref = None
         self.update()
+
+    def _get_note_search_range(self, start_ms: float) -> int:
+        notes = self.project.notes
+        if notes is not self._notes_ref or len(notes) != self._notes_len:
+            self._notes_ref = notes
+            self._notes_len = len(notes)
+            self._note_starts = [ev.start_ms for ev in notes]
+            self._max_note_dur_ms = max((ev.duration_ms for ev in notes), default=2000.0)
+        return bisect.bisect_left(self._note_starts, max(0.0, start_ms - self._max_note_dur_ms))
 
     def set_highlighted_track(self, track_idx: int | None):
         self.highlighted_track = track_idx
@@ -587,10 +603,15 @@ class ModernTabCanvas(QWidget):
 
         cur_ms = self.playhead_ms
         items = []
-        for ev in self.project.notes:
+        notes_list = self.project.notes
+        start_note_idx = self._get_note_search_range(start_ms)
+        for n_i in range(start_note_idx, len(notes_list)):
+            ev = notes_list[n_i]
+            if ev.start_ms > end_ms:
+                break
             if ev.track_idx not in self.project.visible_tracks:
                 continue
-            if ev.start_ms + ev.duration_ms < start_ms or ev.start_ms > end_ms:
+            if ev.start_ms + ev.duration_ms < start_ms:
                 continue
             s_key = (ev.note, prefer_flats)
             staff_pos = self._staff_cache.get(s_key)

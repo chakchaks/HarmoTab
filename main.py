@@ -43,6 +43,8 @@ BUILTIN_TRANSLATIONS = {
         "scroll_off": "Вимкнена",
         "lbl_harp": "Гармоніка:",
         "key_tip": "Ключ губної гармоніки",
+        "lbl_midi_out": "MIDI Out:",
+        "midi_out_tip": "Пристрій виводу звуку (FluidSynth або системний/віртуальний MIDI порт)",
         "btn_tools": "🛠 Інструменти",
         "menu_transpose": "Транспонувати (Transpose)",
         "menu_language": "🌐 Мова інтерфейсу (Language)",
@@ -140,6 +142,8 @@ BUILTIN_TRANSLATIONS = {
         "scroll_off": "Off",
         "lbl_harp": "Harmonica:",
         "key_tip": "Harmonica key",
+        "lbl_midi_out": "MIDI Out:",
+        "midi_out_tip": "MIDI output device (built-in FluidSynth or OS/virtual MIDI port)",
         "btn_tools": "🛠 Tools",
         "menu_transpose": "Transpose",
         "menu_language": "🌐 Language",
@@ -476,7 +480,7 @@ class HarmoTabApp(QMainWindow):
 
         self._was_maximized_before_fs = False
         self.ui_timer = QTimer()
-        self.ui_timer.setInterval(33)
+        self.ui_timer.setInterval(16)
         self.ui_timer.timeout.connect(self.on_tick)
 
         self.init_ui()
@@ -665,7 +669,7 @@ class HarmoTabApp(QMainWindow):
         self.vbar.setValue(max(0, target_y))
         self.canvas.setFocus()
 
-    def _sync_scrollbars(self):
+    def _sync_scrollbars(self, force_minimap: bool = True):
         if not hasattr(self, "hbar"):
             return
 
@@ -674,10 +678,13 @@ class HarmoTabApp(QMainWindow):
         max_h_ms = max(0, int(total_ms - vis_ms * 0.5))
 
         self.hbar.blockSignals(True)
-        self.hbar.setRange(0, max_h_ms)
-        self.hbar.setPageStep(max(100, int(vis_ms * 0.85)))
-        self.hbar.setSingleStep(max(50, int(vis_ms * 0.1)))
-        self.hbar.setValue(int(self.canvas.view_start_ms))
+        if self.hbar.maximum() != max_h_ms:
+            self.hbar.setRange(0, max_h_ms)
+            self.hbar.setPageStep(max(100, int(vis_ms * 0.85)))
+            self.hbar.setSingleStep(max(50, int(vis_ms * 0.1)))
+        new_h_val = int(self.canvas.view_start_ms)
+        if self.hbar.value() != new_h_val:
+            self.hbar.setValue(new_h_val)
         self.hbar.blockSignals(False)
 
         total_h = self.canvas.get_total_content_height()
@@ -685,13 +692,22 @@ class HarmoTabApp(QMainWindow):
         max_v = max(0, total_h - vis_h)
 
         self.vbar.blockSignals(True)
-        self.vbar.setRange(0, max_v)
-        self.vbar.setPageStep(vis_h)
-        self.vbar.setSingleStep(self.canvas.row_height * 2)
-        self.vbar.setValue(int(self.canvas.scroll_y))
+        if self.vbar.maximum() != max_v:
+            self.vbar.setRange(0, max_v)
+            self.vbar.setPageStep(vis_h)
+            self.vbar.setSingleStep(self.canvas.row_height * 2)
+        new_v_val = int(self.canvas.scroll_y)
+        if self.vbar.value() != new_v_val:
+            self.vbar.setValue(new_v_val)
         self.vbar.blockSignals(False)
 
-        self.minimap.update()
+        if force_minimap:
+            self.minimap.update()
+        else:
+            mm_px = int((self.canvas.playhead_ms / total_ms) * max(1, self.minimap.width()))
+            if getattr(self, "_last_minimap_px", -1) != mm_px:
+                self._last_minimap_px = mm_px
+                self.minimap.update()
 
     def _on_hbar_moved(self, val: int):
         self.canvas.set_view_start_ms(float(val))
@@ -988,6 +1004,16 @@ class HarmoTabApp(QMainWindow):
         self.key_combo.currentTextChanged.connect(self.on_key_changed)
         tb_view.addWidget(self.key_combo)
 
+        self.lbl_midi_out = QLabel()
+        tb_view.addWidget(self.lbl_midi_out)
+        self.midi_out_combo = QComboBox()
+        self.midi_out_combo.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.midi_out_combo.setMinimumWidth(145)
+        self.midi_out_combo.setMaximumWidth(210)
+        self._populate_midi_out_combo()
+        self.midi_out_combo.currentIndexChanged.connect(self.on_midi_out_changed)
+        tb_view.addWidget(self.midi_out_combo)
+
         tb_view.addSeparator()
 
         self.lbl_tab_view = QLabel()
@@ -1283,6 +1309,8 @@ class HarmoTabApp(QMainWindow):
 
         self.lbl_harp.setText(self.tr_text("lbl_harp"))
         self.key_combo.setToolTip(self.tr_text("key_tip"))
+        self.lbl_midi_out.setText(self.tr_text("lbl_midi_out"))
+        self.midi_out_combo.setToolTip(self.tr_text("midi_out_tip"))
 
         self.btn_tools.setText(self.tr_text("btn_tools"))
         self.transpose_menu.setTitle(self.tr_text("menu_transpose"))
@@ -1343,6 +1371,7 @@ class HarmoTabApp(QMainWindow):
         s.setValue("recent_files", self.recent_files)
         s.setValue("harp_type", self.harp_combo.currentText())
         s.setValue("harp_key", self.key_combo.currentText())
+        s.setValue("midi_out_device", self.midi_out_combo.currentData() or "auto")
         s.setValue("scroll_mode", self.scroll_mode_combo.currentData())
         s.setValue("tab_display_mode", self.tab_display_combo.currentData())
         s.setValue("color_mode", self.color_mode_combo.currentData())
@@ -1381,6 +1410,14 @@ class HarmoTabApp(QMainWindow):
         key = s.value("harp_key", type=str)
         if key and self.key_combo.findText(key) >= 0:
             self.key_combo.setCurrentText(key)
+
+        saved_out = s.value("midi_out_device", "auto", type=str)
+        if saved_out:
+            out_idx = self.midi_out_combo.findData(saved_out)
+            if out_idx >= 0:
+                self.midi_out_combo.setCurrentIndex(out_idx)
+            elif saved_out != "auto":
+                self.engine.set_output_device(saved_out)
 
         sm = s.value("scroll_mode", "smooth", type=str)
         idx = self.scroll_mode_combo.findData(sm)
@@ -1794,21 +1831,39 @@ class HarmoTabApp(QMainWindow):
         vis_ms = self.canvas.get_visible_duration_ms()
 
         if self.scroll_mode == "smooth":
-            self._smooth_anchor_ratio += (0.35 - self._smooth_anchor_ratio) * 0.02
+            self._smooth_anchor_ratio += (0.35 - self._smooth_anchor_ratio) * 0.04
             anchor_ms = vis_ms * self._smooth_anchor_ratio
             if current_ms > self.canvas.view_start_ms + anchor_ms:
-                self.canvas.set_view_start_ms(current_ms - anchor_ms)
+                self.canvas.view_start_ms = max(0.0, current_ms - anchor_ms)
         elif self.scroll_mode == "page":
             page_end_ms = self.canvas.view_start_ms + vis_ms * 0.94
             if current_ms >= page_end_ms or current_ms < self.canvas.view_start_ms:
-                self.canvas.set_view_start_ms(max(0.0, current_ms - vis_ms * 0.04))
+                self.canvas.view_start_ms = max(0.0, current_ms - vis_ms * 0.04)
 
-        self._sync_scrollbars()
+        self._sync_scrollbars(force_minimap=False)
         self.canvas.update()
 
     def on_harp_changed(self, text):
         self.canvas.harp_type = text
         self.canvas.invalidate_cache()
+        self.canvas.setFocus()
+
+    def _populate_midi_out_combo(self):
+        self.midi_out_combo.blockSignals(True)
+        self.midi_out_combo.clear()
+        outputs = self.engine.get_available_outputs()
+        selected_idx = 0
+        for idx, (dev_id, label) in enumerate(outputs):
+            self.midi_out_combo.addItem(label, dev_id)
+            if dev_id == self.engine.output_id:
+                selected_idx = idx
+        self.midi_out_combo.setCurrentIndex(selected_idx)
+        self.midi_out_combo.blockSignals(False)
+
+    def on_midi_out_changed(self, idx: int):
+        dev_id = self.midi_out_combo.itemData(idx)
+        if dev_id:
+            self.engine.set_output_device(dev_id)
         self.canvas.setFocus()
 
     def on_key_changed(self, key):
