@@ -20,10 +20,32 @@ class HarmonicaMapper:
         "Low F": -7, "Low D": -10, "Low C": -12
     }
 
-    FLAT_KEYS = {"F", "Bb", "Eb", "Ab", "Db", "Low F"}
+    FLAT_KEYS = {"F", "Bb", "Eb", "Ab", "Db", "Gb", "Cb", "Low F"}
+    FLAT_SONG_KEYS = {
+        "F", "Bb", "Eb", "Ab", "Db", "Gb", "Cb",
+        "Dm", "Gm", "Cm", "Fm", "Bbm", "Ebm", "Abm"
+    }
 
     NOTE_NAMES_SHARP = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
     NOTE_NAMES_FLAT = ["C", "Db", "D", "Eb", "E", "F", "Gb", "G", "Ab", "A", "Bb", "B"]
+
+    @classmethod
+    def should_prefer_flats(
+        cls,
+        harp_key: str,
+        song_key: str = "—",
+        mode: str = "auto",
+        detected_prefer_flats: bool | None = None
+    ) -> bool:
+        if mode == "flats":
+            return True
+        if mode == "sharps":
+            return False
+        if detected_prefer_flats is not None:
+            return detected_prefer_flats
+        if song_key and song_key != "—":
+            return song_key in cls.FLAT_SONG_KEYS
+        return harp_key in cls.FLAT_KEYS
 
     RICHTER_MAP = {
         0: ("+1", "blow"),
@@ -95,8 +117,16 @@ class HarmonicaMapper:
         return f"{names[pc]}{octave}"
 
     @classmethod
-    def get_tab(cls, midi_note: int, harp_type: str, harp_key: str, display_mode: str = "holes") -> dict:
-        prefer_flats = harp_key in cls.FLAT_KEYS
+    def get_tab(
+        cls,
+        midi_note: int,
+        harp_type: str,
+        harp_key: str,
+        display_mode: str = "holes",
+        prefer_flats: bool | None = None
+    ) -> dict:
+        if prefer_flats is None:
+            prefer_flats = harp_key in cls.FLAT_KEYS
         key_shift = cls.KEY_SHIFTS.get(harp_key, 0)
         base_root = 60 + key_shift
         rel = midi_note - base_root

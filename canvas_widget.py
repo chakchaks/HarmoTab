@@ -183,6 +183,7 @@ class ModernTabCanvas(QWidget):
         self.harp_key = "C"
         self.color_mode = "track"
         self.tab_display_mode = "holes"
+        self.accidental_mode = "auto"
         self.highlighted_track: int | None = None
         self.playhead_ms = 0.0
 
@@ -199,7 +200,7 @@ class ModernTabCanvas(QWidget):
 
         self.px_per_ms = 0.09
         self.row_height = 22
-        self.tab_height_scale = 1.35
+        self.tab_height_scale = 1.12
         self.tab_font_family = "JetBrains Mono"
         self.tab_font_size = 12
         self.left_margin = 80
@@ -219,7 +220,7 @@ class ModernTabCanvas(QWidget):
             "text": QColor("#FFFFFF"),
             "playhead": QColor("#FF4757")
         }
-        self._tab_cache: dict[tuple[int, str, str, str], dict] = {}
+        self._tab_cache: dict[tuple[int, str, str, str, bool], dict] = {}
         self._staff_cache: dict[tuple[int, bool], tuple[int, str]] = {}
         self._font_cache: dict[tuple[str, int, bool], QFont] = {}
         self._notes_ref = None
@@ -453,7 +454,8 @@ class ModernTabCanvas(QWidget):
 
         num, denom = self.project.time_sig
         painter.setFont(self._make_px_font("Sans", max(11, int(self.row_height * 0.6)), bold=True))
-        painter.setPen(QPen(self.theme["text"]))
+        hdr_txt_color = QColor("#1E272E") if self.theme["bg"].lightnessF() > 0.55 else self.theme["text"]
+        painter.setPen(QPen(hdr_txt_color))
         painter.drawText(
             QRectF(8, 0, self.left_margin - 12, header_h),
             Qt.AlignmentFlag.AlignCenter,
@@ -531,7 +533,12 @@ class ModernTabCanvas(QWidget):
 
         min_d, max_d = diatonic_bounds if diatonic_bounds else (self.MIN_DIATONIC, self.MAX_DIATONIC)
         top_offset = origin_y + (26 if is_printing else max(32, int(row_height * 1.4)))
-        prefer_flats = self.harp_key in HarmonicaMapper.FLAT_KEYS
+        prefer_flats = HarmonicaMapper.should_prefer_flats(
+            self.harp_key,
+            self.project.song_key,
+            self.accidental_mode,
+            detected_prefer_flats=self.project.prefer_flats_by_notes
+        )
 
         for d_idx in range(min_d, max_d + 1):
             y_center = (max_d - d_idx) * row_height + top_offset + row_height / 2
@@ -599,7 +606,7 @@ class ModernTabCanvas(QWidget):
         tab_font = self._make_px_font(self.tab_font_family, font_px, bold=True)
         acc_font = self._make_px_font("Sans", max(10, int(font_px * 0.78)), bold=True)
         fm = QFontMetrics(tab_font)
-        box_h = max(row_height * self.tab_height_scale, fm.height() + 5)
+        box_h = max(row_height * self.tab_height_scale, fm.height() + 3)
 
         cur_ms = self.playhead_ms
         items = []
@@ -613,10 +620,15 @@ class ModernTabCanvas(QWidget):
                 continue
             if ev.start_ms + ev.duration_ms < start_ms:
                 continue
-            s_key = (ev.note, prefer_flats)
+            note_prefer_flats = (
+                ev.prefer_flat
+                if (self.accidental_mode == "auto" and ev.prefer_flat is not None)
+                else prefer_flats
+            )
+            s_key = (ev.note, note_prefer_flats)
             staff_pos = self._staff_cache.get(s_key)
             if staff_pos is None:
-                staff_pos = HarmonicaMapper.get_staff_position(ev.note, prefer_flats=prefer_flats)
+                staff_pos = HarmonicaMapper.get_staff_position(ev.note, prefer_flats=note_prefer_flats)
                 self._staff_cache[s_key] = staff_pos
             d_idx, accidental = staff_pos
             if not (min_d <= d_idx <= max_d):
@@ -628,11 +640,11 @@ class ModernTabCanvas(QWidget):
             y_center = (max_d - d_idx) * row_height + top_offset + row_height / 2
             y = y_center - box_h / 2
 
-            t_key = (ev.note, self.harp_type, self.harp_key, self.tab_display_mode)
+            t_key = (ev.note, self.harp_type, self.harp_key, self.tab_display_mode, note_prefer_flats)
             tab_info = self._tab_cache.get(t_key)
             if tab_info is None:
                 tab_info = HarmonicaMapper.get_tab(
-                    ev.note, self.harp_type, self.harp_key, self.tab_display_mode
+                    ev.note, self.harp_type, self.harp_key, self.tab_display_mode, prefer_flats=note_prefer_flats
                 )
                 self._tab_cache[t_key] = tab_info
             label = tab_info["label"]
@@ -732,25 +744,52 @@ class ModernTabCanvas(QWidget):
 
             label_w = max(raw_w, badge_w)
             clip_rect = QRectF(x, y, label_w, box_h)
-            painter.save()
-            painter.setClipRect(clip_rect)
             text_x = x + (3.0 if raw_w >= 10.0 else 1.5)
             text_rect = QRectF(text_x, y, max(2.0, label_w - (text_x - x)), box_h)
 
-            if not is_printing and is_hi:
-                # Контрастна підкладка/тінь під текстом, щоб символ читався навіть коли виходить за вузький блок ноти
-                sh_c = QColor(self.theme["bg"])
-                sh_c.setAlpha(int(215 * track_opacity))
-                painter.setPen(QPen(sh_c))
-                for dx, dy in ((1, 1), (-1, 0), (1, 0), (0, 1), (0, -1)):
-                    painter.drawText(text_rect.translated(dx, dy), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, label)
+            is_light_canvas = is_printing or (self.theme["bg"].lightnessF() > 0.55)
+            txt_alpha = (0.43 if not is_hi else (1.0 if (playable or is_active) else 0.78)) * track_opacity
 
-            txt_c = QColor(base_text_color)
-            txt_alpha = (0.43 if not is_hi else (1.0 if (playable or is_active) else 0.72)) * track_opacity
-            txt_c.setAlphaF(txt_alpha)
-            painter.setPen(QPen(txt_c))
-            painter.drawText(text_rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, label)
-            painter.restore()
+            # Колір тексту всередині кольорового прямокутника (залежить від яскравості самого блоку)
+            inside_color = QColor("#111111") if (is_printing or block_color.lightnessF() > 0.68) else QColor("#FFFFFF")
+            inside_color.setAlphaF(txt_alpha)
+
+            # Колір тексту, який виступає за межі короткого прямокутника на фон канвасу
+            outside_color = QColor("#111418") if is_light_canvas else QColor("#FFFFFF")
+            outside_color.setAlphaF(txt_alpha)
+
+            if label_w > raw_w + 0.5 and inside_color != outside_color:
+                # 1. Малюємо частину тексту всередині прямокутника ноти
+                painter.save()
+                painter.setClipRect(QRectF(x, y, raw_w, box_h))
+                painter.setPen(QPen(inside_color))
+                painter.drawText(text_rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, label)
+                painter.restore()
+
+                # 2. Малюємо виступаючий "хвіст" тексту праворуч від прямокутника контрастним до фону кольором
+                painter.save()
+                painter.setClipRect(QRectF(x + raw_w, y, label_w - raw_w, box_h))
+                if not is_printing and is_hi:
+                    sh_c = QColor(self.theme["bg"])
+                    sh_c.setAlpha(int(225 * track_opacity))
+                    painter.setPen(QPen(sh_c))
+                    for dx, dy in ((1, 1), (-1, 0), (1, 0), (0, 1), (0, -1)):
+                        painter.drawText(text_rect.translated(dx, dy), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, label)
+                painter.setPen(QPen(outside_color))
+                painter.drawText(text_rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, label)
+                painter.restore()
+            else:
+                painter.save()
+                painter.setClipRect(clip_rect)
+                if not is_printing and is_hi and label_w > raw_w + 0.5:
+                    sh_c = QColor(self.theme["bg"])
+                    sh_c.setAlpha(int(215 * track_opacity))
+                    painter.setPen(QPen(sh_c))
+                    for dx, dy in ((1, 1), (-1, 0), (1, 0), (0, 1), (0, -1)):
+                        painter.drawText(text_rect.translated(dx, dy), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, label)
+                painter.setPen(QPen(inside_color))
+                painter.drawText(text_rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, label)
+                painter.restore()
 
         painter.fillRect(QRectF(origin_x, origin_y, self.left_margin - 8, target_rect.height()), bg_color)
         painter.setFont(self._make_px_font("Sans", 12 if is_printing else max(10, int(row_height * 0.52)), bold=True))
@@ -788,8 +827,19 @@ class ModernTabCanvas(QWidget):
             painter.end()
             return True
 
-        prefer_flats = self.harp_key in HarmonicaMapper.FLAT_KEYS
-        d_indices = [HarmonicaMapper.get_staff_position(n.note, prefer_flats)[0] for n in visible_notes]
+        prefer_flats = HarmonicaMapper.should_prefer_flats(
+            self.harp_key,
+            self.project.song_key,
+            self.accidental_mode,
+            detected_prefer_flats=self.project.prefer_flats_by_notes
+        )
+        d_indices = [
+            HarmonicaMapper.get_staff_position(
+                n.note,
+                n.prefer_flat if (self.accidental_mode == "auto" and n.prefer_flat is not None) else prefer_flats
+            )[0]
+            for n in visible_notes
+        ]
         min_d = max(self.MIN_DIATONIC, min(d_indices) - 2)
         max_d = min(self.MAX_DIATONIC, max(d_indices) + 2)
         if max_d - min_d < 12:

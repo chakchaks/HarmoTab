@@ -48,6 +48,10 @@ BUILTIN_TRANSLATIONS = {
         "midi_out_tip": "Пристрій виводу звуку (FluidSynth або системний/віртуальний MIDI порт)",
         "btn_tools": "🛠 Інструменти",
         "menu_transpose": "Транспонувати (Transpose)",
+        "menu_accidentals": "Знаки альтерації на стані (♯ / ♭)",
+        "acc_auto": "Авто (за тональністю твору)",
+        "acc_flats": "Бемолі (♭ — Ab, Bb, Eb)",
+        "acc_sharps": "Дієзи (♯ — G#, A#, D#)",
         "menu_language": "🌐 Мова інтерфейсу (Language)",
         "act_all_up": "Усі доріжки +1 півтон",
         "act_all_down": "Усі доріжки -1 півтон",
@@ -148,6 +152,10 @@ BUILTIN_TRANSLATIONS = {
         "midi_out_tip": "MIDI output device (built-in FluidSynth or OS/virtual MIDI port)",
         "btn_tools": "🛠 Tools",
         "menu_transpose": "Transpose",
+        "menu_accidentals": "Staff Accidentals (♯ / ♭)",
+        "acc_auto": "Auto (by song key)",
+        "acc_flats": "Flats (♭ — Ab, Bb, Eb)",
+        "acc_sharps": "Sharps (♯ — G#, A#, D#)",
         "menu_language": "🌐 Language",
         "act_all_up": "All tracks +1 semitone",
         "act_all_down": "All tracks -1 semitone",
@@ -1151,6 +1159,20 @@ class HarmoTabApp(QMainWindow):
         self.transpose_menu.addAction(self.act_tr_reset)
 
         tools_menu.addSeparator()
+        self.acc_menu = tools_menu.addMenu("")
+        acc_group = QActionGroup(self)
+        acc_group.setExclusive(True)
+        self.acc_actions = {}
+        for mode_id, tr_key in (("auto", "acc_auto"), ("flats", "acc_flats"), ("sharps", "acc_sharps")):
+            act = QAction(self)
+            act.setCheckable(True)
+            act.setChecked(mode_id == "auto")
+            act.triggered.connect(lambda checked, m=mode_id: self.on_accidental_mode_changed(m))
+            acc_group.addAction(act)
+            self.acc_menu.addAction(act)
+            self.acc_actions[mode_id] = (act, tr_key)
+
+        tools_menu.addSeparator()
         self.act_clear_loop = QAction(self)
         self.act_clear_loop.triggered.connect(lambda: self.canvas.clear_loop())
         tools_menu.addAction(self.act_clear_loop)
@@ -1333,6 +1355,10 @@ class HarmoTabApp(QMainWindow):
 
         self.btn_tools.setText(self.tr_text("btn_tools"))
         self.transpose_menu.setTitle(self.tr_text("menu_transpose"))
+        self.acc_menu.setTitle(self.tr_text("menu_accidentals"))
+        for mode_id, (act, tr_key) in self.acc_actions.items():
+            act.setText(self.tr_text(tr_key))
+            act.setChecked(self.canvas.accidental_mode == mode_id)
         self.lang_menu.setTitle(self.tr_text("menu_language"))
         self.act_all_up.setText(self.tr_text("act_all_up"))
         self.act_all_down.setText(self.tr_text("act_all_down"))
@@ -1393,6 +1419,7 @@ class HarmoTabApp(QMainWindow):
         s.setValue("midi_out_device", self.midi_out_combo.currentData() or "auto")
         s.setValue("scroll_mode", self.scroll_mode_combo.currentData())
         s.setValue("tab_display_mode", self.tab_display_combo.currentData())
+        s.setValue("accidental_mode", self.canvas.accidental_mode)
         s.setValue("color_mode", self.color_mode_combo.currentData())
         s.setValue("font_family", self.canvas.tab_font_family)
         s.setValue("font_size", self.canvas.tab_font_size)
@@ -1455,9 +1482,15 @@ class HarmoTabApp(QMainWindow):
         if idx >= 0:
             self.color_mode_combo.setCurrentIndex(idx)
 
+        acc_mode = s.value("accidental_mode", "auto", type=str)
+        if acc_mode in ("auto", "flats", "sharps"):
+            self.canvas.accidental_mode = acc_mode
+            if acc_mode in self.acc_actions:
+                self.acc_actions[acc_mode][0].setChecked(True)
+
         self.canvas.tab_font_family = s.value("font_family", "JetBrains Mono", type=str)
         self.canvas.tab_font_size = s.value("font_size", 12, type=int)
-        self.canvas.tab_height_scale = s.value("tab_height_scale", 135, type=int) / 100.0
+        self.canvas.tab_height_scale = s.value("tab_height_scale", 112, type=int) / 100.0
 
         zx = s.value("zoom_x", 9, type=int)
         zy = s.value("zoom_y", 22, type=int)
@@ -1526,6 +1559,11 @@ class HarmoTabApp(QMainWindow):
 
     def on_tab_display_mode_changed(self):
         self.canvas.tab_display_mode = self.tab_display_combo.currentData()
+        self.canvas.invalidate_cache()
+        self.canvas.setFocus()
+
+    def on_accidental_mode_changed(self, mode: str):
+        self.canvas.accidental_mode = mode
         self.canvas.invalidate_cache()
         self.canvas.setFocus()
 

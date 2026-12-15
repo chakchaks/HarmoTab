@@ -139,6 +139,7 @@ class NoteEvent:
         self.velocity = velocity
         self.start_ms = start_ms
         self.duration_ms = duration_ms
+        self.prefer_flat: bool | None = None
 
 
 class MeasureEvent:
@@ -198,6 +199,10 @@ class MidiProject:
         self.time_sig = (4, 4)
         self.song_key = "—"
         self.song_key_is_estimated = False
+        self.key_changes: list[tuple[float, str]] = []
+        self.key_changes: list[tuple[float, str]] = []
+        self.prefer_flats_by_notes = None
+        self.prefer_flats_by_notes: bool | None = None
         self._key_pc = 0
         self._key_is_minor = False
         self._orig_song_key = "—"
@@ -205,6 +210,69 @@ class MidiProject:
         self._orig_key_is_minor = False
         self.total_duration_ms = 0.0
         self.transpose_history: list[tuple[int, set[int] | None]] = []
+
+    @staticmethod
+    def _detect_and_decode_lyrics(raw_items: list[tuple[float, str, bool]]) -> list[LyricEvent]:
+        """Автоматично визначає кодування тексту караоке (UTF-8, Windows-1251, KOI8-R, CP866) по всьому файлу."""
+        if not raw_items:
+            return []
+
+        raw_bytes_list: list[bytes] = []
+        has_native_unicode = False
+        for _, txt, _ in raw_items:
+            if any(ord(ch) > 255 for ch in txt):
+                has_native_unicode = True
+            try:
+                raw_bytes_list.append(txt.encode("latin-1"))
+            except UnicodeEncodeError:
+                has_native_unicode = True
+
+        if has_native_unicode:
+            return [LyricEvent(ms, txt, is_nl) for ms, txt, is_nl in raw_items]
+
+        joined = b" ".join(raw_bytes_list)
+        # Якщо високих байтів (>= 0x80) немає — це чистий ASCII (латиниця)
+        if not any(b >= 0x80 for b in joined):
+            return [LyricEvent(ms, txt, is_nl) for ms, txt, is_nl in raw_items]
+
+        # 1. Перевірка валідного UTF-8
+        try:
+            joined.decode("utf-8")
+            return [LyricEvent(ms, b.decode("utf-8", errors="replace"), is_nl)
+                    for (ms, _, is_nl), b in zip(raw_items, raw_bytes_list)]
+        except UnicodeDecodeError:
+            pass
+
+        # 2. Порівнюємо однобайтові кириличні кодування (cp1251, koi8-r, cp866)
+        # За частотністю кириличних літер у нижньому регістрі та типових біграм укр/рос текстів
+        common_lower = set("оеаинтсрвлкмдпуяыьгзбчйхжшюцщэфїієґ")
+        candidates = ("cp1251", "koi8-r", "cp866")
+        best_enc = "cp1251"
+        best_score = -1e9
+
+        for enc in candidates:
+            decoded_all = joined.decode(enc, errors="replace")
+            score = 0.0
+            for ch in decoded_all:
+                if ch in common_lower:
+                    score += 3.0
+                elif "А" <= ch <= "Я" or ch in "ІЇЄҐЁ":
+                    score += 1.5
+                elif "а" <= ch <= "я" or ch in "іїєґё":
+                    score += 2.0
+                elif ch in " \t.,!?-–—'’\"():;":
+                    score += 0.2
+                elif ord(ch) >= 128:
+                    # Псевдографіка або некириличні символи сильно штрафуються
+                    score -= 4.0
+            if score > best_score:
+                best_score = score
+                best_enc = enc
+
+        return [
+            LyricEvent(ms, b.decode(best_enc, errors="replace"), is_nl)
+            for (ms, _, is_nl), b in zip(raw_items, raw_bytes_list)
+        ]
 
     def _estimate_key_from_notes(self) -> tuple[str, int, bool]:
         weights = [0.0] * 12
@@ -237,12 +305,115 @@ class MidiProject:
         label = f"{root}m" if best_minor else root
         return label, best_pc, best_minor
 
+    def _get_active_key_at_ms(self, ms: float) -> str:
+        if not self.key_changes:
+            return self.song_key
+        active = self.song_key
+        for k_ms, k_name in self.key_changes:
+            if k_ms <= ms + 5.0:
+                active = k_name
+            else:
+                break
+        return active
+
+    def _assign_contextual_accidentals(self):
+        """Призначає стандартну індивідуальну альтерацію (бемоль або дієз) для кожної хроматичної ноти (як у Harping MIDI)."""
+        if not self.notes:
+            return
+
+        # Стандартна таблиця правопису чорних клавіш у нотації без ключових знаків (ідентично Harping MIDI):
+        # 1 -> C# (#), 3 -> Eb (b), 6 -> F# (#), 8 -> Ab (b), 10 -> Bb (b)
+        default_flat_by_pc = {1: False, 3: True, 6: False, 8: True, 10: True}
+
+        for ev in self.notes:
+            if ev.channel == 9:
+                ev.prefer_flat = None
+                continue
+            pc = ev.note % 12
+            ev.prefer_flat = default_flat_by_pc.get(pc, None)
+
+    def _compute_staff_spelling_and_key(self, raw_file_key: str | None):
+        """Визначає реальну тональність і оптимальну альтерацію (бемолі чи дієзи) за нотами твору."""
+        if not self.notes:
+            self.prefer_flats_by_notes = None
+            return
+
+        est_label, est_pc, est_minor = self._estimate_key_from_notes()
+
+        # Рахуємо вагу кожного класу висоти (pitch class 0..11) без ударних (ch 9)
+        weights = [0.0] * 12
+        for ev in self.notes:
+            if ev.channel == 9:
+                continue
+            weights[ev.note % 12] += max(20.0, ev.duration_ms)
+
+        # Оцінюємо "колізії на одній лінії стану" для дієзів vs бемолів:
+        # У дієзах на одній лінії сидять пари (0,1: C/C#), (2,3: D/D#), (5,6: F/F#), (7,8: G/G#), (9,10: A/A#).
+        # У бемолях на одній лінії сидять пари (1,2: Db/D), (3,4: Eb/E), (6,7: Gb/G), (8,9: Ab/A), (10,11: Bb/B).
+        sharp_pairs = ((0, 1), (2, 3), (5, 6), (7, 8), (9, 10))
+        flat_pairs = ((1, 2), (3, 4), (6, 7), (8, 9), (10, 11))
+
+        sharp_collisions = sum(min(weights[a], weights[b]) for a, b in sharp_pairs)
+        flat_collisions = sum(min(weights[a], weights[b]) for a, b in flat_pairs)
+
+        # Якщо у файлі не вказано тональність АБО вказано стандартну заглушку "C",
+        # але за нотами чітко переважають чорні клавіші / інша тональність — уточнюємо тональність автоматично.
+        black_weight = weights[1] + weights[3] + weights[6] + weights[8] + weights[10]
+        total_weight = max(1.0, sum(weights))
+        black_ratio = black_weight / total_weight
+
+        if raw_file_key and raw_file_key in self.KEY_TO_PC_MODE:
+            if raw_file_key == "C" and est_label != "C" and black_ratio > 0.14:
+                self.song_key = est_label
+                self._key_pc = est_pc
+                self._key_is_minor = est_minor
+                self.song_key_is_estimated = True
+            else:
+                self.song_key = raw_file_key
+                self._key_pc, self._key_is_minor = self.KEY_TO_PC_MODE[raw_file_key]
+                self.song_key_is_estimated = False
+        else:
+            self.song_key = est_label
+            self._key_pc = est_pc
+            self._key_is_minor = est_minor
+            self.song_key_is_estimated = True
+
+        flat_keys = {
+            "F", "Bb", "Eb", "Ab", "Db", "Gb", "Cb",
+            "Dm", "Gm", "Cm", "Fm", "Bbm", "Ebm", "Abm"
+        }
+        key_prefers_flats = self.song_key in flat_keys
+
+        # Комбінуємо підказку від реальної тональності та відсутність колізій сусідніх півтонів на одній лінії
+        if abs(sharp_collisions - flat_collisions) > total_weight * 0.03:
+            self.prefer_flats_by_notes = (sharp_collisions > flat_collisions)
+        else:
+            self.prefer_flats_by_notes = key_prefers_flats
+
+        self._assign_contextual_accidentals()
+
     def _shift_song_key(self, semitones: int):
         if self.song_key == "—":
             return
         self._key_pc = (self._key_pc + semitones) % 12
         root = self.PC_NAMES_SHARP[self._key_pc]
         self.song_key = f"{root}m" if self._key_is_minor else root
+        if self.key_changes:
+            shifted_changes = []
+            for k_ms, k_name in self.key_changes:
+                if k_name in self.KEY_TO_PC_MODE:
+                    k_pc, k_min = self.KEY_TO_PC_MODE[k_name]
+                    nk_pc = (k_pc + semitones) % 12
+                    nk_root = self.PC_NAMES_SHARP[nk_pc]
+                    shifted_changes.append((k_ms, f"{nk_root}m" if k_min else nk_root))
+                else:
+                    shifted_changes.append((k_ms, k_name))
+            self.key_changes = shifted_changes
+        flat_keys = {
+            "F", "Bb", "Eb", "Ab", "Db", "Gb", "Cb",
+            "Dm", "Gm", "Cm", "Fm", "Bbm", "Ebm", "Abm"
+        }
+        self.prefer_flats_by_notes = self.song_key in flat_keys
 
     def load_file(self, filepath: str):
         from PyQt6.QtGui import QColor
@@ -295,10 +466,18 @@ class MidiProject:
                 msg_ch = getattr(msg, "channel", None)
                 logical_idx = (msg_ch if (split_by_channel and msg_ch is not None) else raw_t_idx)
 
-                if msg.type == "key_signature" and raw_file_key is None:
-                    raw_file_key = getattr(msg, "key", None)
+                if msg.type == "key_signature":
+                    ks_val = getattr(msg, "key", None)
+                    if ks_val and raw_file_key is None:
+                        raw_file_key = ks_val
                 elif msg.type == "track_name" and msg.name.strip() and not split_by_channel:
-                    track_names[raw_t_idx] = msg.name.strip()
+                    t_raw = msg.name.strip()
+                    if all(ord(c) <= 255 for c in t_raw) and any(ord(c) >= 128 for c in t_raw):
+                        try:
+                            t_raw = t_raw.encode("latin-1").decode("utf-8")
+                        except UnicodeDecodeError:
+                            t_raw = t_raw.encode("latin-1").decode("cp1251", errors="replace")
+                    track_names[raw_t_idx] = t_raw
                 elif msg.type == "program_change":
                     if logical_idx not in track_first_program:
                         track_first_program[logical_idx] = msg.program
@@ -329,6 +508,7 @@ class MidiProject:
 
         active_notes: dict[tuple[int, int, int], list[tuple[float, int]]] = {}
         tracks_with_notes: set[int] = set()
+        raw_lyric_items: list[tuple[float, str, bool]] = []
 
         tempo_points = [(0, 500000)]
         sig_points = [(0, 4, 4)]
@@ -349,13 +529,17 @@ class MidiProject:
                 sig_points.append((tick, msg.numerator, msg.denominator))
                 if tick == 0 or len(sig_points) == 2:
                     self.time_sig = (msg.numerator, msg.denominator)
+            elif msg.type == "key_signature":
+                ks_val = getattr(msg, "key", None)
+                if ks_val and ks_val in self.KEY_TO_PC_MODE:
+                    self.key_changes.append((current_ms, ks_val))
             elif msg.type in ("lyrics", "text"):
                 txt = getattr(msg, "text", "")
                 if txt and not txt.startswith("@"):
                     is_nl = txt.startswith("\n") or txt.startswith("\r") or txt.startswith("/") or txt.startswith("\\")
                     clean = txt.lstrip("\r\n/\\")
                     if clean:
-                        self.lyrics.append(LyricEvent(current_ms, clean, is_nl))
+                        raw_lyric_items.append((current_ms, clean, is_nl))
             elif msg.type == "note_on" and msg.velocity > 0:
                 key = (t_idx, msg.channel, msg.note)
                 active_notes.setdefault(key, []).append((current_ms, msg.velocity))
@@ -371,16 +555,11 @@ class MidiProject:
             for start_ms, vel in starts:
                 self.notes.append(NoteEvent(t_idx, ch, note, vel, start_ms, 250.0))
 
+        self.lyrics = self._detect_and_decode_lyrics(raw_lyric_items)
         self.notes.sort(key=lambda n: (n.start_ms, n.note))
         self.total_duration_ms = max((n.start_ms + n.duration_ms for n in self.notes), default=0.0)
 
-        if raw_file_key and raw_file_key in self.KEY_TO_PC_MODE:
-            self.song_key = raw_file_key
-            self._key_pc, self._key_is_minor = self.KEY_TO_PC_MODE[raw_file_key]
-            self.song_key_is_estimated = False
-        elif self.notes:
-            self.song_key, self._key_pc, self._key_is_minor = self._estimate_key_from_notes()
-            self.song_key_is_estimated = True
+        self._compute_staff_spelling_and_key(raw_file_key)
 
         self._orig_song_key = self.song_key
         self._orig_key_pc = self._key_pc
@@ -466,6 +645,7 @@ class MidiProject:
                 ev.note = max(21, min(108, ev.note + semitones))
         if affected is None:
             self._shift_song_key(semitones)
+        self._assign_contextual_accidentals()
         if record_history:
             self.transpose_history.append((semitones, affected))
 
@@ -480,6 +660,7 @@ class MidiProject:
                 ev.note = max(21, min(108, ev.note - semitones))
         if affected is None:
             self._shift_song_key(-semitones)
+        self._assign_contextual_accidentals()
         return True
 
     def reset_transpose(self):
@@ -488,6 +669,7 @@ class MidiProject:
         self.song_key = self._orig_song_key
         self._key_pc = self._orig_key_pc
         self._key_is_minor = self._orig_key_is_minor
+        self._compute_staff_spelling_and_key(None if self.song_key_is_estimated else self._orig_song_key)
         self.transpose_history.clear()
 
 
