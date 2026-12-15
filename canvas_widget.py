@@ -2,7 +2,7 @@ import math
 import bisect
 from PyQt6.QtWidgets import QWidget
 from PyQt6.QtGui import QPainter, QColor, QPen, QFont, QBrush, QFontMetrics, QPageLayout, QPageSize
-from PyQt6.QtCore import Qt, QRectF, pyqtSignal, QMarginsF
+from PyQt6.QtCore import Qt, QRectF, pyqtSignal, QMarginsF, QCoreApplication
 from PyQt6.QtPrintSupport import QPrinter
 from harmonica_models import HarmonicaMapper
 
@@ -543,7 +543,7 @@ class ModernTabCanvas(QWidget):
                 pen = QPen(staff_color, 1.1, Qt.PenStyle.DashLine)
                 painter.setPen(pen)
                 painter.drawLine(int(left_pad - 10), int(y_center), int(right_edge), int(y_center))
-            else:
+            elif not is_printing:
                 painter.setPen(QPen(ledger_color, 0.7))
                 painter.drawLine(int(left_pad), int(y_center), int(right_edge), int(y_center))
 
@@ -718,7 +718,10 @@ class ModernTabCanvas(QWidget):
             rect = QRectF(x, y, draw_w, box_h)
             painter.setBrush(QBrush(block_color))
             painter.setPen(border_pen)
-            painter.drawRoundedRect(rect, 3, 3)
+            if is_printing:
+                painter.drawRect(rect)
+            else:
+                painter.drawRoundedRect(rect, 3, 3)
 
             if accidental and is_hi:
                 painter.setFont(acc_font)
@@ -764,7 +767,7 @@ class ModernTabCanvas(QWidget):
 
         painter.restore()
 
-    def export_multipage_pdf(self, device) -> bool:
+    def export_multipage_pdf(self, device, progress_callback=None) -> bool:
         painter = QPainter()
         if not painter.begin(device):
             return False
@@ -804,6 +807,11 @@ class ModernTabCanvas(QWidget):
         pdf_row_h = min(32.0, (content_h - 32) / diatonic_span)
 
         for page_idx in range(num_pages):
+            if progress_callback is not None:
+                if not progress_callback(page_idx + 1, num_pages):
+                    painter.end()
+                    return False
+            QCoreApplication.processEvents()
             if page_idx > 0:
                 device.newPage()
 

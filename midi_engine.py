@@ -59,6 +59,77 @@ GM_INSTRUMENTS = [
 ]
 
 
+
+class _WinMMOutput:
+    """Нативний вивід MIDI через winmm.dll для Windows (підтримує MIDI Mapper, Microsoft GS Wavetable Synth, loopMIDI)."""
+    def __init__(self, dev_id: int, name: str):
+        import ctypes
+        self._winmm = ctypes.windll.winmm
+        self.name = name
+        self._handle = ctypes.c_void_p()
+        res = self._winmm.midiOutOpen(ctypes.byref(self._handle), ctypes.c_uint(dev_id), 0, 0, 0)
+        if res != 0:
+            raise RuntimeError(f"midiOutOpen failed with code {res}")
+
+    def send(self, msg):
+        if not self._handle:
+            return
+        raw = msg.bytes()
+        if not raw:
+            return
+        dword = raw[0]
+        if len(raw) > 1:
+            dword |= (raw[1] << 8)
+        if len(raw) > 2:
+            dword |= (raw[2] << 16)
+        self._winmm.midiOutShortMsg(self._handle, dword)
+
+    def close(self):
+        if self._handle:
+            try:
+                self._winmm.midiOutReset(self._handle)
+                self._winmm.midiOutClose(self._handle)
+            except Exception:
+                pass
+            self._handle = None
+
+
+def _enum_winmm_outputs() -> list[tuple[int, str]]:
+    if sys.platform != "win32":
+        return []
+    import ctypes
+    from ctypes import wintypes
+
+    class MIDIOUTCAPSW(ctypes.Structure):
+        _fields_ = [
+            ("wMid", wintypes.WORD),
+            ("wPid", wintypes.WORD),
+            ("vDriverVersion", wintypes.UINT),
+            ("szPname", wintypes.WCHAR * 32),
+            ("wTechnology", wintypes.WORD),
+            ("wVoices", wintypes.WORD),
+            ("wNotes", wintypes.WORD),
+            ("wChannelMask", wintypes.WORD),
+            ("dwSupport", wintypes.DWORD),
+        ]
+
+    winmm = ctypes.windll.winmm
+    devices: list[tuple[int, str]] = []
+    # Check MIDI Mapper (-1 -> 0xFFFFFFFF)
+    caps = MIDIOUTCAPSW()
+    if winmm.midiOutGetDevCapsW(ctypes.c_uint(0xFFFFFFFF), ctypes.byref(caps), ctypes.sizeof(caps)) == 0:
+        name = caps.szPname.strip() or "MIDI Mapper"
+        devices.append((-1, name))
+
+    count = winmm.midiOutGetNumDevs()
+    for dev_id in range(count):
+        caps = MIDIOUTCAPSW()
+        if winmm.midiOutGetDevCapsW(ctypes.c_uint(dev_id), ctypes.byref(caps), ctypes.sizeof(caps)) == 0:
+            name = caps.szPname.strip() or f"Windows MIDI Out {dev_id}"
+            devices.append((dev_id, name))
+    return devices
+
+
 class NoteEvent:
     def __init__(self, track_idx: int, channel: int, note: int, velocity: int, start_ms: float, duration_ms: float):
         self.track_idx = track_idx
@@ -529,19 +600,37 @@ class ReliableAudioEngine:
                 pass
             self._outport = None
 
+    def _apply_all_tracks_locked(self):
+        for t_idx in self.project.tracks_info:
+            ch = self.project.track_channels.get(t_idx, 0)
+            prog = self.override_program if self.override_program is not None else self.project.track_programs.get(t_idx, 0)
+            vol_127 = self.project.track_volumes.get(t_idx, 100)
+            self._send_program(ch, prog)
+            self._send_cc_volume(ch, vol_127)
+
     def get_available_outputs(self) -> list[tuple[str, str]]:
         outputs: list[tuple[str, str]] = []
+        seen_names: set[str] = set()
         if self._fs_available or self._find_soundfont() is not None:
             try:
                 import fluidsynth  # noqa: F401
                 outputs.append(("fluidsynth", "FluidSynth (Built-in SF2)"))
             except Exception:
                 pass
+
+        if sys.platform == "win32":
+            for dev_id, pname in _enum_winmm_outputs():
+                outputs.append((f"winmm:{dev_id}:{pname}", pname))
+                seen_names.add(pname.lower())
+
         try:
             for pname in mido.get_output_names():
-                outputs.append((f"port:{pname}", pname))
+                if pname.lower() not in seen_names:
+                    outputs.append((f"port:{pname}", pname))
+                    seen_names.add(pname.lower())
         except Exception:
             pass
+
         if not outputs:
             outputs.append(("none", "(No MIDI Output)"))
         return outputs
@@ -555,13 +644,21 @@ class ReliableAudioEngine:
                 else:
                     self.output_id = "fluidsynth"
                     self.output_label = "FluidSynth (Built-in SF2)"
-                    for t_idx in self.project.tracks_info:
-                        ch = self.project.track_channels.get(t_idx, 0)
-                        prog = self.override_program if self.override_program is not None else self.project.track_programs.get(t_idx, 0)
-                        vol_127 = self.project.track_volumes.get(t_idx, 100)
-                        self._send_program(ch, prog)
-                        self._send_cc_volume(ch, vol_127)
+                    self._apply_all_tracks_locked()
                     return True
+
+            if device_id.startswith("winmm:") and sys.platform == "win32":
+                parts = device_id.split(":", 2)
+                try:
+                    w_id = int(parts[1])
+                    w_name = parts[2] if len(parts) > 2 else f"Windows MIDI {w_id}"
+                    self._outport = _WinMMOutput(w_id, w_name)
+                    self.output_id = device_id
+                    self.output_label = w_name
+                    self._apply_all_tracks_locked()
+                    return True
+                except Exception:
+                    self._outport = None
 
             target_port = device_id[5:] if device_id.startswith("port:") else None
             try:
@@ -575,15 +672,21 @@ class ReliableAudioEngine:
                     self._outport = mido.open_output(chosen)
                     self.output_id = f"port:{chosen}"
                     self.output_label = chosen
-                    for t_idx in self.project.tracks_info:
-                        ch = self.project.track_channels.get(t_idx, 0)
-                        prog = self.override_program if self.override_program is not None else self.project.track_programs.get(t_idx, 0)
-                        vol_127 = self.project.track_volumes.get(t_idx, 100)
-                        self._send_program(ch, prog)
-                        self._send_cc_volume(ch, vol_127)
+                    self._apply_all_tracks_locked()
                     return True
             except Exception:
                 self._outport = None
+
+            if sys.platform == "win32":
+                for dev_id, pname in _enum_winmm_outputs():
+                    try:
+                        self._outport = _WinMMOutput(dev_id, pname)
+                        self.output_id = f"winmm:{dev_id}:{pname}"
+                        self.output_label = pname
+                        self._apply_all_tracks_locked()
+                        return True
+                    except Exception:
+                        continue
 
             self.output_id = "none"
             self.output_label = "(No MIDI Output)"
@@ -676,9 +779,10 @@ class ReliableAudioEngine:
     def play(self):
         if self._playing:
             return
-        for t_idx in self.project.tracks_info:
-            self.apply_track_instrument_and_volume(t_idx)
         with self._lock:
+            self._apply_all_tracks_locked()
+            # Warm up audio backend before starting the monotonic clock so note 0 isn't delayed
+            self._send_note_on(0, 60, 0)
             self._start_perf = time.perf_counter()
             self._playing = True
         self._wake_event.set()
@@ -755,8 +859,11 @@ class ReliableAudioEngine:
                         continue
 
                     ch = self.project.track_channels.get(ev.track_idx, ev.channel)
+                    note_key = (ev.track_idx, ch, ev.note)
+                    if note_key in active_end_times:
+                        self._send_note_off(ch, ev.note)
                     self._send_note_on(ch, ev.note, ev.velocity)
-                    active_end_times[(ev.track_idx, ch, ev.note)] = ev.start_ms + ev.duration_ms
+                    active_end_times[note_key] = ev.start_ms + ev.duration_ms
 
                 if self.metronome_enabled and self.project.bpm > 0:
                     beat_ms = 60000.0 / self.project.bpm

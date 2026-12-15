@@ -6,7 +6,7 @@ from PyQt6.QtWidgets import (
     QPushButton, QFileDialog, QComboBox, QLabel, QScrollBar, QColorDialog,
     QSlider, QTableWidget, QTableWidgetItem, QHeaderView, QGroupBox, QMenu,
     QFontComboBox, QSpinBox, QToolBar, QGridLayout, QAbstractItemView,
-    QMessageBox, QDialog, QFormLayout, QDialogButtonBox, QSizePolicy
+    QMessageBox, QDialog, QFormLayout, QDialogButtonBox, QSizePolicy, QProgressDialog
 )
 from PyQt6.QtCore import Qt, QTimer, pyqtSignal, QEvent, QSettings, QByteArray, QStandardPaths, QMarginsF
 from PyQt6.QtPrintSupport import QPrinter, QPrintDialog
@@ -26,6 +26,7 @@ BUILTIN_TRANSLATIONS = {
         "act_export_pdf": "📄 Експорт у PDF...",
         "act_print": "🖨 Друк...",
         "dlg_pdf_title": "Зберегти табулатуру у PDF",
+        "pdf_progress": "Формування сторінки {cur} з {total}...",
         "act_recent_empty": "(Немає останніх файлів)",
         "act_clear_recent": "Очистити список останніх",
         "act_exit": "🚪 Вихід",
@@ -125,6 +126,7 @@ BUILTIN_TRANSLATIONS = {
         "act_export_pdf": "📄 Export to PDF...",
         "act_print": "🖨 Print...",
         "dlg_pdf_title": "Save Tablature as PDF",
+        "pdf_progress": "Rendering page {cur} of {total}...",
         "act_recent_empty": "(No recent files)",
         "act_clear_recent": "Clear recent files",
         "act_exit": "🚪 Exit",
@@ -1008,8 +1010,8 @@ class HarmoTabApp(QMainWindow):
         tb_view.addWidget(self.lbl_midi_out)
         self.midi_out_combo = QComboBox()
         self.midi_out_combo.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.midi_out_combo.setMinimumWidth(145)
-        self.midi_out_combo.setMaximumWidth(210)
+        self.midi_out_combo.setMinimumWidth(155)
+        self.midi_out_combo.setMaximumWidth(230)
         self._populate_midi_out_combo()
         self.midi_out_combo.currentIndexChanged.connect(self.on_midi_out_changed)
         tb_view.addWidget(self.midi_out_combo)
@@ -1980,6 +1982,26 @@ class HarmoTabApp(QMainWindow):
         self._sync_scrollbars()
         self.canvas.update()
 
+    def _run_paged_export(self, device, title: str) -> bool:
+        prog = QProgressDialog(self.tr_text("pdf_progress").format(cur=1, total="?"), self.tr_text("btn_close"), 0, 100, self)
+        prog.setWindowTitle(title)
+        prog.setWindowModality(Qt.WindowModality.WindowModal)
+        prog.setMinimumDuration(0)
+        prog.setValue(0)
+
+        def on_page(cur: int, total: int) -> bool:
+            if prog.wasCanceled():
+                return False
+            prog.setMaximum(total)
+            prog.setValue(cur - 1)
+            prog.setLabelText(self.tr_text("pdf_progress").format(cur=cur, total=total))
+            return True
+
+        ok = self.canvas.export_multipage_pdf(device, progress_callback=on_page)
+        prog.setValue(prog.maximum())
+        prog.close()
+        return ok
+
     def export_pdf_file(self):
         path, _ = QFileDialog.getSaveFileName(
             self, self.tr_text("dlg_pdf_title"), "HarmoTab.pdf", "PDF (*.pdf)"
@@ -1991,18 +2013,23 @@ class HarmoTabApp(QMainWindow):
             writer.setPageOrientation(QPageLayout.Orientation.Landscape)
             writer.setPageSize(QPageSize(QPageSize.PageSizeId.A4))
             writer.setPageMargins(QMarginsF(10, 10, 10, 10), QPageLayout.Unit.Millimeter)
-            writer.setResolution(300)
-            self.canvas.export_multipage_pdf(writer)
+            writer.setResolution(96)
+            ok = self._run_paged_export(writer, self.tr_text("dlg_pdf_title"))
+            if not ok and os.path.exists(path):
+                try:
+                    os.remove(path)
+                except Exception:
+                    pass
         self.canvas.setFocus()
 
     def print_tabs(self):
-        printer = QPrinter(QPrinter.PrinterMode.HighResolution)
+        printer = QPrinter(QPrinter.PrinterMode.ScreenResolution)
         printer.setPageOrientation(QPageLayout.Orientation.Landscape)
         printer.setPageSize(QPageSize(QPageSize.PageSizeId.A4))
         printer.setPageMargins(QMarginsF(10, 10, 10, 10), QPageLayout.Unit.Millimeter)
         dialog = QPrintDialog(printer, self)
         if dialog.exec() == QPrintDialog.DialogCode.Accepted:
-            self.canvas.export_multipage_pdf(printer)
+            self._run_paged_export(printer, self.tr_text("act_print"))
         self.canvas.setFocus()
 
     def closeEvent(self, event):
