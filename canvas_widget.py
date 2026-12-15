@@ -759,7 +759,7 @@ class ModernTabCanvas(QWidget):
 
         for page_idx in range(num_pages):
             if page_idx > 0:
-                printer.newPage()
+                device.newPage()
 
             start_bar_i = page_idx * bars_per_page
             end_bar_i = min(total_bars, (page_idx + 1) * bars_per_page)
