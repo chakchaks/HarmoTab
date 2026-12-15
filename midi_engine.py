@@ -1,0 +1,684 @@
+import os
+import sys
+import time
+import threading
+import mido
+
+
+GM_INSTRUMENTS = [
+    "0: Acoustic Grand Piano", "1: Bright Acoustic Piano", "2: Electric Grand Piano",
+    "3: Honky-tonk Piano", "4: Electric Piano 1", "5: Electric Piano 2",
+    "6: Harpsichord", "7: Clavi", "8: Celesta", "9: Glockenspiel",
+    "10: Music Box", "11: Vibraphone", "12: Marimba", "13: Xylophone",
+    "14: Tubular Bells", "15: Dulcimer", "16: Drawbar Organ", "17: Percussive Organ",
+    "18: Rock Organ", "19: Church Organ", "20: Reed Organ", "21: Accordion",
+    "22: Harmonica", "23: Tango Accordion", "24: Acoustic Guitar (nylon)",
+    "25: Acoustic Guitar (steel)", "26: Electric Guitar (jazz)", "27: Electric Guitar (clean)",
+    "28: Electric Guitar (muted)", "29: Overdriven Guitar", "30: Distortion Guitar",
+    "31: Guitar Harmonics", "32: Acoustic Bass", "33: Electric Bass (finger)",
+    "34: Electric Bass (pick)", "35: Fretless Bass", "36: Slap Bass 1",
+    "37: Slap Bass 2", "38: Synth Bass 1", "39: Synth Bass 2",
+    "40: Violin", "41: Viola", "42: Cello", "43: Contrabass",
+    "44: Tremolo Strings", "45: Pizzicato Strings", "46: Orchestral Harp",
+    "47: Timpani", "48: String Ensemble 1", "49: String Ensemble 2",
+    "50: SynthStrings 1", "51: SynthStrings 2", "52: Choir Aahs",
+    "53: Voice Oohs", "54: Synth Voice", "55: Orchestra Hit",
+    "56: Trumpet", "57: Trombone", "58: Tuba", "59: Muted Trumpet",
+    "60: French Horn", "61: Brass Section", "62: SynthBrass 1", "63: SynthBrass 2",
+    "64: Soprano Sax", "65: Alto Sax", "66: Tenor Sax", "67: Baritone Sax",
+    "68: Oboe", "69: English Horn", "70: Bassoon", "71: Clarinet",
+    "72: Piccolo", "73: Flute", "74: Recorder", "75: Pan Flute",
+    "76: Blown Bottle", "77: Shakuhachi", "78: Whistle", "79: Ocarina",
+    "80: Lead 1 (square)", "81: Lead 2 (sawtooth)", "82: Lead 3 (calliope)",
+    "83: Lead 4 (chiff)", "84: Lead 5 (charang)", "85: Lead 6 (voice)",
+    "86: Lead 7 (fifths)", "87: Lead 8 (bass + lead)", "88: Pad 1 (new age)",
+    "89: Pad 2 (warm)", "90: Pad 3 (polysynth)", "91: Pad 4 (choir)",
+    "92: Pad 5 (bowed)", "93: Pad 6 (metallic)", "94: Pad 7 (halo)",
+    "95: Pad 8 (sweep)", "96: FX 1 (rain)", "97: FX 2 (soundtrack)",
+    "98: FX 3 (crystal)", "99: FX 4 (atmosphere)", "100: FX 5 (brightness)",
+    "101: FX 6 (goblins)", "102: FX 7 (echoes)", "103: FX 8 (sci-fi)",
+    "104: Sitar", "105: Banjo", "106: Shamisen", "107: Koto",
+    "108: Kalimba", "109: Bag pipe", "110: Fiddle", "111: Shanai",
+    "112: Tinkle Bell", "113: Agogo", "114: Steel Drums", "115: Woodblock",
+    "116: Taiko Drum", "117: Melodic Tom", "118: Synth Drum", "119: Reverse Cymbal",
+    "120: Guitar Fret Noise", "121: Breath Noise", "122: Seashore",
+    "123: Bird Tweet", "124: Telephone Ring", "125: Helicopter",
+    "126: Applause", "127: Gunshot"
+]
+
+
+class NoteEvent:
+    def __init__(self, track_idx: int, channel: int, note: int, velocity: int, start_ms: float, duration_ms: float):
+        self.track_idx = track_idx
+        self.channel = channel
+        self.note = note
+        self.original_note = note
+        self.velocity = velocity
+        self.start_ms = start_ms
+        self.duration_ms = duration_ms
+
+
+class MeasureEvent:
+    def __init__(self, bar_number: int, ms: float, numerator: int, denominator: int, is_signature_change: bool = False):
+        self.bar_number = bar_number
+        self.ms = ms
+        self.numerator = numerator
+        self.denominator = denominator
+        self.is_signature_change = is_signature_change
+
+
+class LyricEvent:
+    def __init__(self, ms: float, text: str, is_new_line: bool = False):
+        self.ms = ms
+        self.text = text
+        self.is_new_line = is_new_line
+
+
+class MidiProject:
+    DEFAULT_PALETTE = [
+        "#2ECC71", "#3498DB", "#E67E22", "#9B59B6", "#1ABC9C",
+        "#F1C40F", "#E74C3C", "#E84393", "#00CEC9", "#FF7675",
+        "#A29BFE", "#55EFC4", "#FAB1A0", "#74B9FF"
+    ]
+
+    MAJOR_PROFILE = [6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88]
+    MINOR_PROFILE = [6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17]
+
+    KEY_TO_PC_MODE = {
+        "C": (0, False), "G": (7, False), "D": (2, False), "A": (9, False),
+        "E": (4, False), "B": (11, False), "F#": (6, False), "C#": (1, False),
+        "F": (5, False), "Bb": (10, False), "Eb": (3, False), "Ab": (8, False),
+        "Db": (1, False), "Gb": (6, False), "Cb": (11, False),
+        "Am": (9, True), "Em": (4, True), "Bm": (11, True), "F#m": (6, True),
+        "C#m": (1, True), "G#m": (8, True), "D#m": (3, True), "A#m": (10, True),
+        "Dm": (2, True), "Gm": (7, True), "Cm": (0, True), "Fm": (5, True),
+        "Bbm": (10, True), "Ebm": (3, True), "Abm": (8, True)
+    }
+
+    PC_NAMES_SHARP = ["C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"]
+
+    def __init__(self):
+        self.notes: list[NoteEvent] = []
+        self.measures: list[MeasureEvent] = []
+        self.lyrics: list[LyricEvent] = []
+        self.tracks_info: dict[int, str] = {}
+        self.track_channels: dict[int, int] = {}
+        self.track_programs: dict[int, int] = {}
+        self.track_original_programs: dict[int, int] = {}
+        self.track_volumes: dict[int, int] = {}
+        self.track_original_volumes: dict[int, int] = {}
+        self.track_opacities: dict[int, float] = {}
+        self.track_colors: dict[int, object] = {}
+        self.visible_tracks: set[int] = set()
+        self.audible_tracks: set[int] = set()
+        self.bpm = 120.0
+        self.time_sig = (4, 4)
+        self.song_key = "—"
+        self.song_key_is_estimated = False
+        self._key_pc = 0
+        self._key_is_minor = False
+        self._orig_song_key = "—"
+        self._orig_key_pc = 0
+        self._orig_key_is_minor = False
+        self.total_duration_ms = 0.0
+        self.transpose_history: list[tuple[int, set[int] | None]] = []
+
+    def _estimate_key_from_notes(self) -> tuple[str, int, bool]:
+        weights = [0.0] * 12
+        for ev in self.notes:
+            if ev.channel == 9:
+                continue
+            weights[ev.note % 12] += max(20.0, ev.duration_ms)
+
+        if sum(weights) <= 0.0:
+            return "C", 0, False
+
+        best_score = -1e18
+        best_pc = 0
+        best_minor = False
+
+        for pc in range(12):
+            maj_score = sum(weights[(pc + i) % 12] * self.MAJOR_PROFILE[i] for i in range(12))
+            if maj_score > best_score:
+                best_score = maj_score
+                best_pc = pc
+                best_minor = False
+
+            min_score = sum(weights[(pc + i) % 12] * self.MINOR_PROFILE[i] for i in range(12))
+            if min_score > best_score:
+                best_score = min_score
+                best_pc = pc
+                best_minor = True
+
+        root = self.PC_NAMES_SHARP[best_pc]
+        label = f"{root}m" if best_minor else root
+        return label, best_pc, best_minor
+
+    def _shift_song_key(self, semitones: int):
+        if self.song_key == "—":
+            return
+        self._key_pc = (self._key_pc + semitones) % 12
+        root = self.PC_NAMES_SHARP[self._key_pc]
+        self.song_key = f"{root}m" if self._key_is_minor else root
+
+    def load_file(self, filepath: str):
+        from PyQt6.QtGui import QColor
+
+        mid = mido.MidiFile(filepath)
+        self.notes.clear()
+        self.measures.clear()
+        self.lyrics.clear()
+        self.tracks_info.clear()
+        self.track_channels.clear()
+        self.track_programs.clear()
+        self.track_original_programs.clear()
+        self.track_volumes.clear()
+        self.track_original_volumes.clear()
+        self.track_opacities.clear()
+        self.track_colors.clear()
+        self.visible_tracks.clear()
+        self.audible_tracks.clear()
+        self.transpose_history.clear()
+
+        self.song_key = "—"
+        self.song_key_is_estimated = False
+
+        tpb = mid.ticks_per_beat or 480
+
+        raw_note_tracks = set()
+        raw_note_channels = set()
+        for t_i, tr in enumerate(mid.tracks):
+            for msg in tr:
+                if msg.type == "note_on" and msg.velocity > 0:
+                    raw_note_tracks.add(t_i)
+                    raw_note_channels.add(msg.channel)
+
+        split_by_channel = (len(raw_note_tracks) == 1 and len(raw_note_channels) > 1)
+
+        abs_events = []
+        track_names: dict[int, str] = {}
+        track_first_channel: dict[int, int] = {}
+        track_first_program: dict[int, int] = {}
+        channel_first_program: dict[int, int] = {}
+        track_cc7_volume: dict[int, int] = {}
+        channel_cc7_volume: dict[int, int] = {}
+        track_velocities: dict[int, list[int]] = {}
+        raw_file_key: str | None = None
+
+        for raw_t_idx, track in enumerate(mid.tracks):
+            abs_tick = 0
+            for msg in track:
+                abs_tick += msg.time
+                msg_ch = getattr(msg, "channel", None)
+                logical_idx = (msg_ch if (split_by_channel and msg_ch is not None) else raw_t_idx)
+
+                if msg.type == "key_signature" and raw_file_key is None:
+                    raw_file_key = getattr(msg, "key", None)
+                elif msg.type == "track_name" and msg.name.strip() and not split_by_channel:
+                    track_names[raw_t_idx] = msg.name.strip()
+                elif msg.type == "program_change":
+                    if logical_idx not in track_first_program:
+                        track_first_program[logical_idx] = msg.program
+                    if logical_idx not in track_first_channel:
+                        track_first_channel[logical_idx] = msg.channel
+                    if msg.channel not in channel_first_program:
+                        channel_first_program[msg.channel] = msg.program
+                elif msg.type == "control_change" and msg.control == 7:
+                    val = max(0, min(127, int(msg.value)))
+                    if logical_idx not in track_cc7_volume:
+                        track_cc7_volume[logical_idx] = val
+                    if msg.channel not in channel_cc7_volume:
+                        channel_cc7_volume[msg.channel] = val
+                elif msg.type in ("note_on", "note_off"):
+                    if logical_idx not in track_first_channel:
+                        track_first_channel[logical_idx] = msg.channel
+                    if msg.type == "note_on" and msg.velocity > 0:
+                        track_velocities.setdefault(logical_idx, []).append(msg.velocity)
+
+                abs_events.append((abs_tick, logical_idx, msg))
+
+        abs_events.sort(key=lambda x: x[0])
+
+        current_tempo = 500000
+        last_tick = 0
+        current_ms = 0.0
+        first_bpm_set = False
+
+        active_notes: dict[tuple[int, int, int], list[tuple[float, int]]] = {}
+        tracks_with_notes: set[int] = set()
+
+        tempo_points = [(0, 500000)]
+        sig_points = [(0, 4, 4)]
+
+        for tick, t_idx, msg in abs_events:
+            delta_ticks = tick - last_tick
+            if delta_ticks > 0:
+                current_ms += mido.tick2second(delta_ticks, tpb, current_tempo) * 1000.0
+                last_tick = tick
+
+            if msg.type == "set_tempo":
+                current_tempo = msg.tempo
+                tempo_points.append((tick, current_tempo))
+                if not first_bpm_set:
+                    self.bpm = round(mido.tempo2bpm(current_tempo), 1)
+                    first_bpm_set = True
+            elif msg.type == "time_signature":
+                sig_points.append((tick, msg.numerator, msg.denominator))
+                if tick == 0 or len(sig_points) == 2:
+                    self.time_sig = (msg.numerator, msg.denominator)
+            elif msg.type in ("lyrics", "text"):
+                txt = getattr(msg, "text", "")
+                if txt and not txt.startswith("@"):
+                    is_nl = txt.startswith("\n") or txt.startswith("\r") or txt.startswith("/") or txt.startswith("\\")
+                    clean = txt.lstrip("\r\n/\\")
+                    if clean:
+                        self.lyrics.append(LyricEvent(current_ms, clean, is_nl))
+            elif msg.type == "note_on" and msg.velocity > 0:
+                key = (t_idx, msg.channel, msg.note)
+                active_notes.setdefault(key, []).append((current_ms, msg.velocity))
+                tracks_with_notes.add(t_idx)
+            elif msg.type == "note_off" or (msg.type == "note_on" and msg.velocity == 0):
+                key = (t_idx, msg.channel, msg.note)
+                if key in active_notes and active_notes[key]:
+                    start_ms, vel = active_notes[key].pop(0)
+                    dur = max(35.0, current_ms - start_ms)
+                    self.notes.append(NoteEvent(t_idx, msg.channel, msg.note, vel, start_ms, dur))
+
+        for (t_idx, ch, note), starts in active_notes.items():
+            for start_ms, vel in starts:
+                self.notes.append(NoteEvent(t_idx, ch, note, vel, start_ms, 250.0))
+
+        self.notes.sort(key=lambda n: (n.start_ms, n.note))
+        self.total_duration_ms = max((n.start_ms + n.duration_ms for n in self.notes), default=0.0)
+
+        if raw_file_key and raw_file_key in self.KEY_TO_PC_MODE:
+            self.song_key = raw_file_key
+            self._key_pc, self._key_is_minor = self.KEY_TO_PC_MODE[raw_file_key]
+            self.song_key_is_estimated = False
+        elif self.notes:
+            self.song_key, self._key_pc, self._key_is_minor = self._estimate_key_from_notes()
+            self.song_key_is_estimated = True
+
+        self._orig_song_key = self.song_key
+        self._orig_key_pc = self._key_pc
+        self._orig_key_is_minor = self._key_is_minor
+
+        sorted_tracks = sorted(tracks_with_notes)
+        for idx, t_idx in enumerate(sorted_tracks):
+            ch = track_first_channel.get(t_idx, t_idx % 16 if split_by_channel else idx % 16)
+            prog = track_first_program.get(t_idx, channel_first_program.get(ch, 0))
+            default_name = "Drums (Ch 10)" if ch == 9 else GM_INSTRUMENTS[prog].split(": ", 1)[-1]
+            if split_by_channel:
+                default_name = f"Ch {ch + 1}: {default_name}"
+            self.tracks_info[t_idx] = track_names.get(t_idx, default_name)
+            self.track_channels[t_idx] = ch
+            self.track_programs[t_idx] = prog
+            self.track_original_programs[t_idx] = prog
+
+            if t_idx in track_cc7_volume:
+                vol_127 = track_cc7_volume[t_idx]
+            elif ch in channel_cc7_volume:
+                vol_127 = channel_cc7_volume[ch]
+            elif t_idx in track_velocities and track_velocities[t_idx]:
+                vels = track_velocities[t_idx]
+                vol_127 = max(1, min(127, int(round(sum(vels) / len(vels)))))
+            else:
+                vol_127 = 100
+
+            self.track_volumes[t_idx] = vol_127
+            self.track_original_volumes[t_idx] = vol_127
+            self.track_opacities[t_idx] = 1.0
+
+            color_hex = self.DEFAULT_PALETTE[idx % len(self.DEFAULT_PALETTE)]
+            self.track_colors[t_idx] = QColor(color_hex)
+            self.visible_tracks.add(t_idx)
+            self.audible_tracks.add(t_idx)
+
+        max_tick = max(last_tick + tpb * 8, tpb * 16)
+        self._build_measures(tpb, max_tick, tempo_points, sig_points)
+
+    def _build_measures(self, tpb: int, max_tick: int, tempo_points, sig_points):
+        def tick_to_ms(target_tick: int) -> float:
+            ms = 0.0
+            prev_t = 0
+            cur_tempo = 500000
+            for tp_tick, tp_val in tempo_points:
+                if tp_tick >= target_tick:
+                    break
+                ms += mido.tick2second(tp_tick - prev_t, tpb, cur_tempo) * 1000.0
+                prev_t = tp_tick
+                cur_tempo = tp_val
+            ms += mido.tick2second(target_tick - prev_t, tpb, cur_tempo) * 1000.0
+            return ms
+
+        sig_idx = 0
+        cur_num, cur_den = sig_points[0][1], sig_points[0][2]
+        cur_tick = 0
+        bar_num = 1
+
+        while cur_tick <= max_tick:
+            is_change = False
+            while sig_idx + 1 < len(sig_points) and sig_points[sig_idx + 1][0] <= cur_tick:
+                sig_idx += 1
+                cur_num, cur_den = sig_points[sig_idx][1], sig_points[sig_idx][2]
+                is_change = True
+
+            bar_ms = tick_to_ms(cur_tick)
+            self.measures.append(MeasureEvent(bar_num, bar_ms, cur_num, cur_den, is_change or bar_num == 1))
+            if bar_ms > self.total_duration_ms + 4000.0 and bar_num > 4:
+                break
+
+            ticks_per_bar = int(tpb * cur_num * (4.0 / cur_den))
+            cur_tick += max(1, ticks_per_bar)
+            bar_num += 1
+
+    def transpose_tracks(self, semitones: int, target_tracks: set[int] | None = None, record_history: bool = True):
+        if semitones == 0:
+            return
+        affected = set(target_tracks) if target_tracks is not None else None
+        for ev in self.notes:
+            if ev.channel == 9:
+                continue
+            if affected is None or ev.track_idx in affected:
+                ev.note = max(21, min(108, ev.note + semitones))
+        if affected is None:
+            self._shift_song_key(semitones)
+        if record_history:
+            self.transpose_history.append((semitones, affected))
+
+    def undo_transpose(self) -> bool:
+        if not self.transpose_history:
+            return False
+        semitones, affected = self.transpose_history.pop()
+        for ev in self.notes:
+            if ev.channel == 9:
+                continue
+            if affected is None or ev.track_idx in affected:
+                ev.note = max(21, min(108, ev.note - semitones))
+        if affected is None:
+            self._shift_song_key(-semitones)
+        return True
+
+    def reset_transpose(self):
+        for ev in self.notes:
+            ev.note = ev.original_note
+        self.song_key = self._orig_song_key
+        self._key_pc = self._orig_key_pc
+        self._key_is_minor = self._orig_key_is_minor
+        self.transpose_history.clear()
+
+
+class ReliableAudioEngine:
+    """Кросплатформенний MIDI-рушій відтворення (Linux / Windows / macOS)."""
+
+    def __init__(self, project: MidiProject):
+        self.project = project
+        self.speed = 1.0
+        self.metronome_enabled = False
+        self.override_program: int | None = None
+
+        self._playing = False
+        self._base_ms = 0.0
+        self._start_perf = 0.0
+        self._lock = threading.Lock()
+        self._stop_flag = False
+        self._outport = None
+        self._fs = None
+
+        self._init_backend()
+        self._thread = threading.Thread(target=self._loop, daemon=True)
+        self._thread.start()
+
+    def _find_soundfont(self) -> str | None:
+        base_dirs = []
+        if getattr(sys, "frozen", False):
+            if hasattr(sys, "_MEIPASS"):
+                base_dirs.append(sys._MEIPASS)
+            base_dirs.append(os.path.dirname(sys.executable))
+        base_dirs.append(os.path.dirname(os.path.abspath(__file__)))
+
+        for bdir in base_dirs:
+            for sub in ("", "assets", "soundfonts"):
+                folder = os.path.join(bdir, sub) if sub else bdir
+                if os.path.isdir(folder):
+                    for fname in sorted(os.listdir(folder)):
+                        if fname.lower().endswith(".sf2"):
+                            return os.path.join(folder, fname)
+
+        sf_candidates = [
+            "/usr/share/sounds/sf2/FluidR3_GM.sf2",
+            "/usr/share/sounds/sf2/default-GM.sf2",
+            "/usr/share/soundfonts/FluidR3_GM.sf2",
+            "/usr/share/soundfonts/default.sf2",
+            "/opt/homebrew/share/sound-font/FluidR3_GM.sf2",
+            "/usr/local/share/sound-font/FluidR3_GM.sf2",
+            os.path.expanduser("~/soundfonts/FluidR3_GM.sf2"),
+            r"C:\soundfonts\FluidR3_GM.sf2",
+        ]
+        return next((p for p in sf_candidates if os.path.exists(p)), None)
+
+    def _init_backend(self):
+        try:
+            import fluidsynth
+            sf_path = self._find_soundfont()
+            if sf_path:
+                self._fs = fluidsynth.Synth()
+                if sys.platform.startswith("win"):
+                    drivers = ("wasapi", "dsound", "winmm")
+                elif sys.platform == "darwin":
+                    drivers = ("coreaudio", "portaudio")
+                else:
+                    drivers = ("pulseaudio", "pipewire", "alsa", "jack")
+
+                started = False
+                for drv in drivers:
+                    try:
+                        self._fs.start(driver=drv)
+                        started = True
+                        break
+                    except Exception:
+                        continue
+                if not started:
+                    self._fs.start()
+
+                sfid = self._fs.sfload(sf_path)
+                for ch in range(16):
+                    bank = 128 if ch == 9 else 0
+                    self._fs.program_select(ch, sfid, bank, 0)
+                return
+        except Exception:
+            self._fs = None
+
+        try:
+            ports = mido.get_output_names()
+            if ports:
+                self._outport = mido.open_output(ports[0])
+        except Exception:
+            self._outport = None
+
+    def _send_note_on(self, ch: int, note: int, vel: int):
+        if self._fs:
+            self._fs.noteon(ch, note, vel)
+        elif self._outport:
+            self._outport.send(mido.Message("note_on", channel=ch, note=note, velocity=vel))
+
+    def _send_note_off(self, ch: int, note: int):
+        if self._fs:
+            self._fs.noteoff(ch, note)
+        elif self._outport:
+            self._outport.send(mido.Message("note_off", channel=ch, note=note, velocity=0))
+
+    def _send_program(self, ch: int, prog: int):
+        if ch == 9:
+            return
+        if self._fs:
+            self._fs.program_change(ch, prog)
+        elif self._outport:
+            self._outport.send(mido.Message("program_change", channel=ch, program=prog))
+
+    def _send_cc_volume(self, ch: int, vol_0_127: int):
+        val = max(0, min(127, int(vol_0_127)))
+        if self._fs:
+            self._fs.cc(ch, 7, val)
+        elif self._outport:
+            self._outport.send(mido.Message("control_change", channel=ch, control=7, value=val))
+
+    def apply_track_instrument_and_volume(self, track_idx: int):
+        ch = self.project.track_channels.get(track_idx, 0)
+        prog = self.override_program if self.override_program is not None else self.project.track_programs.get(track_idx, 0)
+        vol_127 = self.project.track_volumes.get(track_idx, 100)
+        with self._lock:
+            self._send_program(ch, prog)
+            self._send_cc_volume(ch, vol_127)
+
+    def set_track_program(self, track_idx: int, program: int):
+        self.project.track_programs[track_idx] = program
+        self.apply_track_instrument_and_volume(track_idx)
+
+    def set_track_volume(self, track_idx: int, volume_127: int):
+        self.project.track_volumes[track_idx] = max(0, min(127, int(volume_127)))
+        self.apply_track_instrument_and_volume(track_idx)
+
+    def set_override_program(self, program: int | None):
+        self.override_program = program
+        for t_idx in self.project.tracks_info:
+            self.apply_track_instrument_and_volume(t_idx)
+
+    def play_metronome_click(self, strong: bool = False):
+        note = 76 if strong else 77
+        vel = 110 if strong else 80
+        with self._lock:
+            self._send_note_on(9, note, vel)
+        threading.Timer(0.06, lambda: self._safe_note_off(9, note)).start()
+
+    def _safe_note_off(self, ch: int, note: int):
+        with self._lock:
+            self._send_note_off(ch, note)
+
+    def is_playing(self) -> bool:
+        return self._playing
+
+    def get_current_ms(self) -> float:
+        if not self._playing:
+            return self._base_ms
+        elapsed = (time.perf_counter() - self._start_perf) * 1000.0 * self.speed
+        return self._base_ms + elapsed
+
+    def set_speed(self, new_speed: float):
+        cur = self.get_current_ms()
+        self.speed = max(0.25, min(2.0, new_speed))
+        if self._playing:
+            self._base_ms = cur
+            self._start_perf = time.perf_counter()
+
+    def seek(self, ms: float):
+        with self._lock:
+            self._all_notes_off()
+            self._base_ms = max(0.0, ms)
+            self._start_perf = time.perf_counter()
+
+    def play(self):
+        if self._playing:
+            return
+        for t_idx in self.project.tracks_info:
+            self.apply_track_instrument_and_volume(t_idx)
+        with self._lock:
+            self._start_perf = time.perf_counter()
+            self._playing = True
+
+    def pause(self):
+        if not self._playing:
+            return
+        cur = self.get_current_ms()
+        with self._lock:
+            self._playing = False
+            self._base_ms = cur
+            self._all_notes_off()
+
+    def mute_track_now(self, track_idx: int):
+        ch = self.project.track_channels.get(track_idx, 0)
+        with self._lock:
+            for n in range(128):
+                self._send_note_off(ch, n)
+
+    def _all_notes_off(self):
+        for ch in range(16):
+            if self._fs:
+                self._fs.cc(ch, 123, 0)
+            elif self._outport:
+                self._outport.send(mido.Message("control_change", channel=ch, control=123, value=0))
+
+    def _loop(self):
+        prev_ms = 0.0
+        active_end_times: dict[tuple[int, int, int], float] = {}
+        last_beat_idx = -1
+
+        while not self._stop_flag:
+            if not self._playing:
+                active_end_times.clear()
+                last_beat_idx = -1
+                prev_ms = self._base_ms
+                time.sleep(0.008)
+                continue
+
+            cur_ms = self.get_current_ms()
+            if cur_ms < prev_ms - 5.0:
+                active_end_times.clear()
+                last_beat_idx = -1
+                prev_ms = cur_ms
+
+            with self._lock:
+                to_release = [k for k, end_ms in active_end_times.items() if cur_ms >= end_ms]
+                for k in to_release:
+                    _, ch, note = k
+                    self._send_note_off(ch, note)
+                    del active_end_times[k]
+
+                for ev in self.project.notes:
+                    if ev.start_ms < prev_ms:
+                        continue
+                    if ev.start_ms > cur_ms:
+                        break
+                    if ev.track_idx not in self.project.audible_tracks:
+                        continue
+
+                    vol_127 = self.project.track_volumes.get(ev.track_idx, 100)
+                    if vol_127 <= 0:
+                        continue
+
+                    ch = self.project.track_channels.get(ev.track_idx, ev.channel)
+                    prog = self.override_program if self.override_program is not None else self.project.track_programs.get(ev.track_idx, 0)
+                    self._send_program(ch, prog)
+                    self._send_cc_volume(ch, vol_127)
+
+                    self._send_note_on(ch, ev.note, ev.velocity)
+                    active_end_times[(ev.track_idx, ch, ev.note)] = ev.start_ms + ev.duration_ms
+
+                if self.metronome_enabled and self.project.bpm > 0:
+                    beat_ms = 60000.0 / self.project.bpm
+                    beat_idx = int(cur_ms / beat_ms)
+                    if beat_idx != last_beat_idx and beat_idx >= 0:
+                        last_beat_idx = beat_idx
+                        beats_per_bar = max(1, self.project.time_sig[0])
+                        strong = (beat_idx % beats_per_bar == 0)
+                        self._send_note_on(9, 76 if strong else 77, 105 if strong else 75)
+                        active_end_times[(-1, 9, 76 if strong else 77)] = cur_ms + 55.0
+
+            prev_ms = cur_ms
+            time.sleep(0.004)
+
+    def shutdown(self):
+        self._stop_flag = True
+        self._playing = False
+        with self._lock:
+            self._all_notes_off()
+        if self._fs:
+            try:
+                self._fs.delete()
+            except Exception:
+                pass
+        if self._outport:
+            try:
+                self._outport.close()
+            except Exception:
+                pass

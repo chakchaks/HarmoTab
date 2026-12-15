@@ -1,0 +1,1919 @@
+import os
+import sys
+import json
+from PyQt6.QtWidgets import (
+    QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QSplitter,
+    QPushButton, QFileDialog, QComboBox, QLabel, QScrollBar, QColorDialog,
+    QSlider, QTableWidget, QTableWidgetItem, QHeaderView, QGroupBox, QMenu,
+    QFontComboBox, QSpinBox, QToolBar, QGridLayout, QAbstractItemView,
+    QMessageBox, QDialog, QFormLayout, QDialogButtonBox, QSizePolicy
+)
+from PyQt6.QtCore import Qt, QTimer, pyqtSignal, QEvent, QSettings, QByteArray, QStandardPaths
+from PyQt6.QtPrintSupport import QPrinter, QPrintDialog
+from PyQt6.QtGui import QColor, QAction, QBrush, QFont, QKeySequence, QActionGroup
+from midi_engine import MidiProject, ReliableAudioEngine, GM_INSTRUMENTS
+from harmonica_models import HarmonicaMapper
+from canvas_widget import ModernTabCanvas, TimelineMinimapBar, KaraokeBarWidget
+
+
+BUILTIN_TRANSLATIONS = {
+    "uk": {
+        "_lang_name": "Українська",
+        "window_title": "HarmoTab",
+        "btn_file": "📂 Файл",
+        "btn_file_tip": "Меню файлу: Відкрити, Друк, Останні файли, Вихід",
+        "act_open": "📂 Відкрити MIDI / KAR...",
+        "act_print": "🖨 PDF / Друк...",
+        "act_recent_empty": "(Немає останніх файлів)",
+        "act_clear_recent": "Очистити список останніх",
+        "act_exit": "🚪 Вихід",
+        "btn_prev_tip": "На початок треку (або початок виділення)",
+        "btn_play_tip": "Старт / Пауза (Пробіл)",
+        "btn_stop_tip": "Стоп",
+        "btn_loop_tip": "Повторювати відтворення (усього треку або виділеного фрагмента на лінійці тактів)",
+        "btn_count_in_tip": "Відрахувати 1 такт перед стартом відтворення",
+        "btn_metronome_tip": "Метроном (відбиває долі такту)",
+        "lbl_speed": "Темп: {val}%",
+        "slider_speed_tip": "Швидкість відтворення музики (подвійний клік — скинути на 100%)",
+        "lbl_scroll": "Прокрутка:",
+        "scroll_smooth": "Плавна",
+        "scroll_page": "Посторінкова",
+        "scroll_off": "Вимкнена",
+        "lbl_harp": "Гармоніка:",
+        "key_tip": "Ключ губної гармоніки",
+        "btn_tools": "🛠 Інструменти",
+        "menu_transpose": "Транспонувати (Transpose)",
+        "menu_language": "🌐 Мова інтерфейсу (Language)",
+        "act_all_up": "Усі доріжки +1 півтон",
+        "act_all_down": "Усі доріжки -1 півтон",
+        "act_all_oct_up": "Усі доріжки +1 октава",
+        "act_all_oct_down": "Усі доріжки -1 октава",
+        "act_vis_oct_up": "Видимі доріжки +1 октава",
+        "act_vis_oct_down": "Видимі доріжки -1 октава",
+        "act_sel_oct_up": "Вибрану доріжку +1 октава (не чіпаючи інші)",
+        "act_sel_oct_down": "Вибрану доріжку -1 октава (не чіпаючи інші)",
+        "act_undo_transpose": "↩ Скасувати останнє транспонування (Ctrl+Z)",
+        "act_tr_reset": "Скинути транспонування",
+        "act_clear_loop": "Скинути виділення фрагмента (Loop)",
+        "act_export_lang": "Експортувати файл перекладу (lang/*.json)",
+        "btn_tracks": "◧ Доріжки",
+        "btn_tracks_tip": "Показати / приховати панель доріжок (Tab)",
+        "btn_appearance": "⚙ Вигляд та шрифт",
+        "btn_appearance_tip": "Налаштування шрифту та розміру блоків табів",
+        "btn_fullscreen_tip": "Повноекранний режим (F11)",
+        "lbl_meta": "Такт: {num}/{denom} | {bpm} BPM | Тональність: {key}",
+        "lbl_meta_empty": "Такт: — | — BPM | Тональність: —",
+        "key_auto_suffix": " (авто)",
+        "lbl_tab_view": "Вигляд табів:",
+        "view_holes": "Отвори (+4 / -3'')",
+        "view_notes": "Назви нот (C4 / G5)",
+        "lbl_color": "Колір:",
+        "color_track": "За доріжкою",
+        "color_action": "За дією (+ / - / <)",
+        "btn_theme": "🎨 Тема",
+        "theme_bg": "Фон робочого вікна",
+        "theme_staff": "Лінії нотного стану",
+        "theme_ledger": "Сітка півтонів",
+        "theme_bar": "Тактові лінії",
+        "theme_blow": "Дія: Видих (+)",
+        "theme_draw": "Дія: Вдих (-)",
+        "theme_bend": "Дія: Бенд (')",
+        "theme_slide": "Дія: Слайдер (<)",
+        "theme_playhead": "Курсор часу",
+        "preset_dark": "Пресет: Темна студія",
+        "preset_classic": "Пресет: Світлий класичний",
+        "lbl_font": "Шрифт табів:",
+        "lbl_font_size": "Розмір шрифту:",
+        "lbl_height": "Висота блоків табів:",
+        "lbl_zoom_x": "Горизонтальний зум (X):",
+        "lbl_zoom_y": "Вертикальний крок стану (Y):",
+        "zoom_x_tip": "Масштаб по осі X (подвійний клік — скинути на стандартний)",
+        "zoom_y_tip": "Масштаб по осі Y (подвійний клік — скинути на стандартний)",
+        "group_tracks": "Доріжки (Tracks)",
+        "btn_show_all": "👁 Всі",
+        "btn_show_none": "👁 Жодної",
+        "btn_play_all": "🔊 Всі",
+        "btn_play_none": "🔊 Тиша",
+        "col_track": "Доріжка",
+        "bar_prefix": "Такт",
+        "empty_hint": "Натисніть «📂 Файл» (Ctrl+O) або перетягніть MIDI / KAR файл у вікно",
+        "dlg_open_title": "Відкрити файл",
+        "dlg_color_track": "Оберіть колір доріжки",
+        "dlg_color_theme": "Вибір кольору",
+        "dlg_appearance_title": "Налаштування вигляду та шрифту",
+        "dlg_track_title": "Налаштування доріжки: {name}",
+        "lbl_track_inst": "Інструмент (GM 0–127):",
+        "lbl_track_vol": "Гучність MIDI (0–127):",
+        "lbl_track_opacity": "Рівень прозорості:",
+        "btn_reset_track_midi": "Скинути до значень з файлу",
+        "btn_close": "Закрити",
+        "track_gear_tip": "Налаштування доріжки: інструмент, гучність (0–127) та прозорість",
+        "track_hint": "Клік — виділити доріжку на канвасі (повторний клік — скинути); Подвійний клік — показати тільки цю доріжку",
+        "lang_exported_title": "Переклад збережено",
+        "lang_exported_msg": "Файли перекладів створено в папці:\n{path}\n\nВи можете редагувати їх або додавати нові мови (наприклад, de.json, pl.json)."
+    },
+    "en": {
+        "_lang_name": "English",
+        "window_title": "HarmoTab",
+        "btn_file": "📂 File",
+        "btn_file_tip": "File menu: Open, Print, Recent files, Exit",
+        "act_open": "📂 Open MIDI / KAR...",
+        "act_print": "🖨 PDF / Print...",
+        "act_recent_empty": "(No recent files)",
+        "act_clear_recent": "Clear recent files",
+        "act_exit": "🚪 Exit",
+        "btn_prev_tip": "Rewind to start (or loop start)",
+        "btn_play_tip": "Play / Pause (Space)",
+        "btn_stop_tip": "Stop",
+        "btn_loop_tip": "Loop playback (entire track or selected ruler region)",
+        "btn_count_in_tip": "Count in 1 bar before playback",
+        "btn_metronome_tip": "Metronome (clicks on beats)",
+        "lbl_speed": "Speed: {val}%",
+        "slider_speed_tip": "Playback speed (double-click to reset to 100%)",
+        "lbl_scroll": "Scroll:",
+        "scroll_smooth": "Smooth",
+        "scroll_page": "Page",
+        "scroll_off": "Off",
+        "lbl_harp": "Harmonica:",
+        "key_tip": "Harmonica key",
+        "btn_tools": "🛠 Tools",
+        "menu_transpose": "Transpose",
+        "menu_language": "🌐 Language",
+        "act_all_up": "All tracks +1 semitone",
+        "act_all_down": "All tracks -1 semitone",
+        "act_all_oct_up": "All tracks +1 octave",
+        "act_all_oct_down": "All tracks -1 octave",
+        "act_vis_oct_up": "Visible tracks +1 octave",
+        "act_vis_oct_down": "Visible tracks -1 octave",
+        "act_sel_oct_up": "Selected track +1 octave (keep others)",
+        "act_sel_oct_down": "Selected track -1 octave (keep others)",
+        "act_undo_transpose": "↩ Undo last transpose (Ctrl+Z)",
+        "act_tr_reset": "Reset transpose",
+        "act_clear_loop": "Clear loop selection",
+        "act_export_lang": "Export translation files (lang/*.json)",
+        "btn_tracks": "◧ Tracks",
+        "btn_tracks_tip": "Show / hide tracks panel (Tab)",
+        "btn_appearance": "⚙ Appearance & Font",
+        "btn_appearance_tip": "Configure tab font, size, height and grid zoom",
+        "btn_fullscreen_tip": "Fullscreen mode (F11)",
+        "lbl_meta": "Time: {num}/{denom} | {bpm} BPM | Key: {key}",
+        "lbl_meta_empty": "Time: — | — BPM | Key: —",
+        "key_auto_suffix": " (est.)",
+        "lbl_tab_view": "Tab view:",
+        "view_holes": "Holes (+4 / -3'')",
+        "view_notes": "Note names (C4 / G5)",
+        "lbl_color": "Color:",
+        "color_track": "By track",
+        "color_action": "By action (+ / - / <)",
+        "btn_theme": "🎨 Theme",
+        "theme_bg": "Canvas background",
+        "theme_staff": "Staff lines",
+        "theme_ledger": "Semitone grid",
+        "theme_bar": "Bar lines",
+        "theme_blow": "Action: Blow (+)",
+        "theme_draw": "Action: Draw (-)",
+        "theme_bend": "Action: Bend (')",
+        "theme_slide": "Action: Slide (<)",
+        "theme_playhead": "Playhead cursor",
+        "preset_dark": "Preset: Dark Studio",
+        "preset_classic": "Preset: Light Classic",
+        "lbl_font": "Tab font:",
+        "lbl_font_size": "Font size:",
+        "lbl_height": "Tab block height:",
+        "lbl_zoom_x": "Horizontal zoom (X):",
+        "lbl_zoom_y": "Vertical staff step (Y):",
+        "zoom_x_tip": "Horizontal zoom along X axis (double-click to reset)",
+        "zoom_y_tip": "Vertical zoom along Y axis (double-click to reset)",
+        "group_tracks": "Tracks",
+        "btn_show_all": "👁 All",
+        "btn_show_none": "👁 None",
+        "btn_play_all": "🔊 All",
+        "btn_play_none": "🔊 Mute",
+        "col_track": "Track",
+        "bar_prefix": "Bar",
+        "empty_hint": "Click «📂 File» (Ctrl+O) or drag & drop a MIDI / KAR file here",
+        "dlg_open_title": "Open File",
+        "dlg_color_track": "Choose Track Color",
+        "dlg_color_theme": "Choose Color",
+        "dlg_appearance_title": "Appearance & Font Settings",
+        "dlg_track_title": "Track Settings: {name}",
+        "lbl_track_inst": "Instrument (GM 0–127):",
+        "lbl_track_vol": "MIDI Volume (0–127):",
+        "lbl_track_opacity": "Opacity level:",
+        "btn_reset_track_midi": "Reset to file defaults",
+        "btn_close": "Close",
+        "track_gear_tip": "Track settings: instrument, MIDI volume (0–127), and opacity",
+        "track_hint": "Single-click: highlight track on canvas (click again to clear); Double-click: solo visible track",
+        "lang_exported_title": "Translations Exported",
+        "lang_exported_msg": "Translation files saved to:\n{path}\n\nYou can edit them or add new languages (e.g. de.json, pl.json)."
+    }
+}
+
+
+class ResettableSlider(QSlider):
+    """Слайдер, який при подвійному кліку миші скидається на значення за замовчуванням."""
+    double_clicked = pyqtSignal()
+
+    def __init__(self, orientation, default_value: int = 100, parent=None):
+        super().__init__(orientation, parent)
+        self.default_value = default_value
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+
+    def mouseDoubleClickEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.setValue(self.default_value)
+            self.double_clicked.emit()
+            event.accept()
+            return
+        super().mouseDoubleClickEvent(event)
+
+
+class TrackSettingsDialog(QDialog):
+    """Окреме вікно налаштування конкретної доріжки: інструмент, MIDI-гучність (0..127) та прозорість."""
+
+    def __init__(self, app_window, track_idx: int):
+        super().__init__(app_window)
+        self.app_win = app_window
+        self.track_idx = track_idx
+        self.project = app_window.project
+        self.engine = app_window.engine
+
+        t_name = self.project.tracks_info.get(track_idx, f"Track {track_idx}")
+        self.setWindowTitle(app_window.tr_text("dlg_track_title").format(name=f"[{track_idx}] {t_name}"))
+        self.setMinimumWidth(410)
+        self.setStyleSheet("""
+            QDialog { background-color: #21252B; color: #E6E6E6; }
+            QLabel { color: #D8DEE9; font-size: 13px; }
+            QComboBox, QSpinBox {
+                background-color: #2C313A; color: #F0F0F0;
+                border: 1px solid #3E4451; border-radius: 4px; padding: 4px 8px;
+            }
+            QPushButton {
+                background-color: #2C313A; color: #E6E6E6;
+                border: 1px solid #3E4451; border-radius: 4px; padding: 5px 12px;
+            }
+            QPushButton:hover { background-color: #3A404B; border-color: #528BFF; }
+        """)
+
+        layout = QVBoxLayout(self)
+        form = QFormLayout()
+        form.setSpacing(12)
+
+        ch = self.project.track_channels.get(track_idx, 0)
+        self.inst_combo = QComboBox()
+        if ch == 9:
+            self.inst_combo.addItem("Drums (Channel 10)", 0)
+            self.inst_combo.setEnabled(False)
+        else:
+            for p_idx, p_name in enumerate(GM_INSTRUMENTS):
+                self.inst_combo.addItem(p_name, p_idx)
+            self.inst_combo.setCurrentIndex(self.project.track_programs.get(track_idx, 0))
+            self.inst_combo.currentIndexChanged.connect(self._on_inst_changed)
+        form.addRow(app_window.tr_text("lbl_track_inst"), self.inst_combo)
+
+        vol_row = QHBoxLayout()
+        cur_vol = self.project.track_volumes.get(track_idx, 100)
+        self.vol_slider = QSlider(Qt.Orientation.Horizontal)
+        self.vol_slider.setRange(0, 127)
+        self.vol_slider.setValue(cur_vol)
+
+        self.vol_spin = QSpinBox()
+        self.vol_spin.setRange(0, 127)
+        self.vol_spin.setValue(cur_vol)
+        self.vol_spin.setFixedWidth(68)
+
+        self.vol_slider.valueChanged.connect(self.vol_spin.setValue)
+        self.vol_spin.valueChanged.connect(self.vol_slider.setValue)
+        self.vol_slider.valueChanged.connect(self._on_vol_changed)
+
+        vol_row.addWidget(self.vol_slider)
+        vol_row.addWidget(self.vol_spin)
+        form.addRow(app_window.tr_text("lbl_track_vol"), vol_row)
+
+        op_row = QHBoxLayout()
+        cur_op_pct = int(round(self.project.track_opacities.get(track_idx, 1.0) * 100))
+        self.op_slider = QSlider(Qt.Orientation.Horizontal)
+        self.op_slider.setRange(15, 100)
+        self.op_slider.setValue(cur_op_pct)
+
+        self.op_lbl = QLabel(f"{cur_op_pct}%")
+        self.op_lbl.setFixedWidth(48)
+        self.op_lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+
+        self.op_slider.valueChanged.connect(self._on_opacity_changed)
+        op_row.addWidget(self.op_slider)
+        op_row.addWidget(self.op_lbl)
+        form.addRow(app_window.tr_text("lbl_track_opacity"), op_row)
+
+        layout.addLayout(form)
+
+        btn_row = QHBoxLayout()
+        btn_reset = QPushButton(app_window.tr_text("btn_reset_track_midi"))
+        btn_reset.clicked.connect(self._reset_defaults)
+        btn_close = QPushButton(app_window.tr_text("btn_close"))
+        btn_close.clicked.connect(self.accept)
+        btn_row.addWidget(btn_reset)
+        btn_row.addStretch()
+        btn_row.addWidget(btn_close)
+        layout.addLayout(btn_row)
+
+    def _on_inst_changed(self):
+        prog = self.inst_combo.currentData()
+        if prog is not None:
+            self.engine.set_track_program(self.track_idx, int(prog))
+
+    def _on_vol_changed(self, val: int):
+        self.engine.set_track_volume(self.track_idx, val)
+
+    def _on_opacity_changed(self, val: int):
+        self.op_lbl.setText(f"{val}%")
+        self.project.track_opacities[self.track_idx] = val / 100.0
+        self.app_win.canvas.invalidate_cache()
+
+    def _reset_defaults(self):
+        orig_prog = self.project.track_original_programs.get(self.track_idx, 0)
+        orig_vol = self.project.track_original_volumes.get(self.track_idx, 100)
+        if self.inst_combo.isEnabled():
+            self.inst_combo.setCurrentIndex(orig_prog)
+        self.vol_slider.setValue(orig_vol)
+        self.op_slider.setValue(100)
+
+
+class AppearanceSettingsDialog(QDialog):
+    """Окремий діалог налаштувань шрифту, розміру табів та масштабу сітки."""
+
+    def __init__(self, app_window):
+        super().__init__(app_window)
+        self.app_win = app_window
+        self.canvas = app_window.canvas
+        self.setWindowTitle(app_window.tr_text("dlg_appearance_title"))
+        self.setMinimumWidth(420)
+        self.setStyleSheet("""
+            QDialog { background-color: #21252B; color: #E6E6E6; }
+            QLabel { color: #D8DEE9; font-size: 13px; }
+            QFontComboBox, QSpinBox {
+                background-color: #2C313A; color: #F0F0F0;
+                border: 1px solid #3E4451; border-radius: 4px; padding: 4px 8px;
+            }
+            QPushButton {
+                background-color: #2C313A; color: #E6E6E6;
+                border: 1px solid #3E4451; border-radius: 4px; padding: 5px 14px;
+            }
+            QPushButton:hover { background-color: #3A404B; border-color: #528BFF; }
+        """)
+
+        layout = QVBoxLayout(self)
+        form = QFormLayout()
+        form.setSpacing(12)
+
+        self.font_combo = QFontComboBox()
+        if self.font_combo.lineEdit():
+            self.font_combo.lineEdit().setReadOnly(True)
+        self.font_combo.setCurrentFont(QFont(self.canvas.tab_font_family))
+        self.font_combo.currentFontChanged.connect(self._on_font_changed)
+        form.addRow(app_window.tr_text("lbl_font"), self.font_combo)
+
+        self.font_size_spin = QSpinBox()
+        self.font_size_spin.setRange(8, 30)
+        self.font_size_spin.setValue(self.canvas.tab_font_size)
+        self.font_size_spin.setSuffix(" pt")
+        self.font_size_spin.valueChanged.connect(self._on_font_size_changed)
+        form.addRow(app_window.tr_text("lbl_font_size"), self.font_size_spin)
+
+        h_row = QHBoxLayout()
+        cur_h = int(round(self.canvas.tab_height_scale * 100))
+        self.slider_tab_h = QSlider(Qt.Orientation.Horizontal)
+        self.slider_tab_h.setRange(80, 240)
+        self.slider_tab_h.setValue(cur_h)
+        self.lbl_tab_h_val = QLabel(f"{cur_h}%")
+        self.lbl_tab_h_val.setFixedWidth(48)
+        self.slider_tab_h.valueChanged.connect(self._on_tab_h_changed)
+        h_row.addWidget(self.slider_tab_h)
+        h_row.addWidget(self.lbl_tab_h_val)
+        form.addRow(app_window.tr_text("lbl_height"), h_row)
+
+        zx_row = QHBoxLayout()
+        cur_zx = int(round(self.canvas.px_per_ms * 100))
+        self.slider_x = QSlider(Qt.Orientation.Horizontal)
+        self.slider_x.setRange(3, 35)
+        self.slider_x.setValue(cur_zx)
+        self.lbl_zx_val = QLabel(f"{cur_zx}")
+        self.lbl_zx_val.setFixedWidth(48)
+        self.slider_x.valueChanged.connect(self._on_zx_changed)
+        zx_row.addWidget(self.slider_x)
+        zx_row.addWidget(self.lbl_zx_val)
+        form.addRow(app_window.tr_text("lbl_zoom_x"), zx_row)
+
+        zy_row = QHBoxLayout()
+        cur_zy = int(self.canvas.row_height)
+        self.slider_y = QSlider(Qt.Orientation.Horizontal)
+        self.slider_y.setRange(14, 38)
+        self.slider_y.setValue(cur_zy)
+        self.lbl_zy_val = QLabel(f"{cur_zy} px")
+        self.lbl_zy_val.setFixedWidth(48)
+        self.slider_y.valueChanged.connect(self._on_zy_changed)
+        zy_row.addWidget(self.slider_y)
+        zy_row.addWidget(self.lbl_zy_val)
+        form.addRow(app_window.tr_text("lbl_zoom_y"), zy_row)
+
+        layout.addLayout(form)
+
+        buttons = QDialogButtonBox()
+        btn_close = buttons.addButton(app_window.tr_text("btn_close"), QDialogButtonBox.ButtonRole.AcceptRole)
+        btn_close.clicked.connect(self.accept)
+        layout.addWidget(buttons)
+
+    def _on_font_changed(self, font: QFont):
+        self.canvas.tab_font_family = font.family()
+        self.canvas.invalidate_cache()
+
+    def _on_font_size_changed(self, size: int):
+        self.canvas.tab_font_size = size
+        self.canvas.invalidate_cache()
+
+    def _on_tab_h_changed(self, val: int):
+        self.lbl_tab_h_val.setText(f"{val}%")
+        self.canvas.tab_height_scale = val / 100.0
+        self.canvas.invalidate_cache()
+
+    def _on_zx_changed(self, val: int):
+        self.lbl_zx_val.setText(str(val))
+        self.app_win.slider_zoom_x.setValue(val)
+
+    def _on_zy_changed(self, val: int):
+        self.lbl_zy_val.setText(f"{val} px")
+        self.app_win.slider_zoom_y.setValue(val)
+
+
+class HarmoTabApp(QMainWindow):
+    MAX_RECENT_FILES = 10
+
+    def __init__(self):
+        super().__init__()
+        self.resize(1540, 880)
+        self.setAcceptDrops(True)
+
+        self.settings = QSettings("HarmoTab", "Studio")
+        self.translations = {k: dict(v) for k, v in BUILTIN_TRANSLATIONS.items()}
+        self.current_lang = "uk"
+        self.recent_files: list[str] = []
+        self._load_external_translations()
+
+        self.project = MidiProject()
+        self.engine = ReliableAudioEngine(self.project)
+        self.scroll_mode = "smooth"
+        self._smooth_anchor_ratio = 0.35
+
+        self._count_in_active = False
+        self._count_in_remaining = 0
+        self._count_in_timer = QTimer()
+        self._count_in_timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self._count_in_timer.timeout.connect(self._on_count_in_tick)
+
+        self.ui_timer = QTimer()
+        self.ui_timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self.ui_timer.setInterval(16)
+        self.ui_timer.timeout.connect(self.on_tick)
+
+        self.init_ui()
+        self.load_settings()
+        self.apply_language(self.current_lang)
+
+        QApplication.instance().installEventFilter(self)
+        QTimer.singleShot(50, self._init_viewport_position)
+
+    def _get_app_dir(self) -> str:
+        if getattr(sys, "frozen", False):
+            return os.path.dirname(sys.executable)
+        return os.path.dirname(os.path.abspath(__file__))
+
+    def _get_lang_dirs(self) -> list[str]:
+        dirs = []
+        app_dir = self._get_app_dir()
+        for sub in ("lang", "translations"):
+            dirs.append(os.path.join(app_dir, sub))
+        data_dir = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppDataLocation)
+        if data_dir:
+            dirs.append(os.path.join(data_dir, "lang"))
+        return dirs
+
+    def _load_external_translations(self):
+        for lang_dir in self._get_lang_dirs():
+            if not os.path.isdir(lang_dir):
+                continue
+            for fname in sorted(os.listdir(lang_dir)):
+                if not fname.lower().endswith(".json"):
+                    continue
+                code = os.path.splitext(fname)[0].lower()
+                fpath = os.path.join(lang_dir, fname)
+                try:
+                    with open(fpath, "r", encoding="utf-8") as f:
+                        data = json.load(f)
+                    if isinstance(data, dict):
+                        base = dict(self.translations.get(code, BUILTIN_TRANSLATIONS["en"]))
+                        base.update({k: str(v) for k, v in data.items()})
+                        if "_lang_name" not in data:
+                            base["_lang_name"] = code.upper()
+                        self.translations[code] = base
+                except Exception:
+                    pass
+
+    def export_translation_templates(self):
+        lang_dir = os.path.join(self._get_app_dir(), "lang")
+        try:
+            os.makedirs(lang_dir, exist_ok=True)
+            test_file = os.path.join(lang_dir, ".write_test")
+            with open(test_file, "w", encoding="utf-8") as f:
+                f.write("ok")
+            os.remove(test_file)
+        except Exception:
+            data_dir = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppDataLocation)
+            lang_dir = os.path.join(data_dir, "lang")
+            os.makedirs(lang_dir, exist_ok=True)
+
+        for code, mapping in BUILTIN_TRANSLATIONS.items():
+            fpath = os.path.join(lang_dir, f"{code}.json")
+            if not os.path.exists(fpath):
+                with open(fpath, "w", encoding="utf-8") as f:
+                    json.dump(mapping, f, ensure_ascii=False, indent=2)
+        self._load_external_translations()
+        self._rebuild_language_menu()
+        QMessageBox.information(
+            self,
+            self.tr_text("lang_exported_title"),
+            self.tr_text("lang_exported_msg").format(path=lang_dir)
+        )
+        self.canvas.setFocus()
+
+    def tr_text(self, key: str) -> str:
+        lang_dict = self.translations.get(self.current_lang, BUILTIN_TRANSLATIONS["uk"])
+        return lang_dict.get(key, BUILTIN_TRANSLATIONS["uk"].get(key, key))
+
+    def _add_recent_file(self, filepath: str):
+        norm_path = os.path.abspath(filepath)
+        self.recent_files = [p for p in self.recent_files if os.path.abspath(p) != norm_path]
+        self.recent_files.insert(0, norm_path)
+        self.recent_files = self.recent_files[:self.MAX_RECENT_FILES]
+        self.settings.setValue("recent_files", self.recent_files)
+        self._rebuild_file_menu()
+
+    def _clear_recent_files(self):
+        self.recent_files.clear()
+        self.settings.setValue("recent_files", self.recent_files)
+        self._rebuild_file_menu()
+
+    def _open_recent_file(self, filepath: str):
+        if os.path.exists(filepath):
+            self.load_midi_path(filepath)
+        else:
+            self.recent_files = [p for p in self.recent_files if p != filepath]
+            self.settings.setValue("recent_files", self.recent_files)
+            self._rebuild_file_menu()
+
+    def _rebuild_file_menu(self):
+        if not hasattr(self, "file_menu"):
+            return
+        self.file_menu.clear()
+
+        self.act_open = QAction(self.tr_text("act_open"), self)
+        self.act_open.setShortcut(QKeySequence("Ctrl+O"))
+        self.act_open.triggered.connect(self.open_file)
+        self.file_menu.addAction(self.act_open)
+
+        self.act_print = QAction(self.tr_text("act_print"), self)
+        self.act_print.setShortcut(QKeySequence("Ctrl+P"))
+        self.act_print.triggered.connect(self.print_tabs)
+        self.file_menu.addAction(self.act_print)
+
+        self.file_menu.addSeparator()
+
+        valid_recent = [p for p in self.recent_files if os.path.exists(p)][:self.MAX_RECENT_FILES]
+        if valid_recent:
+            for idx, path in enumerate(valid_recent, start=1):
+                fname = os.path.basename(path)
+                act = QAction(f"{idx}. {fname}", self)
+                act.setToolTip(path)
+                act.triggered.connect(lambda checked, p=path: self._open_recent_file(p))
+                self.file_menu.addAction(act)
+
+            self.file_menu.addSeparator()
+            act_clear = QAction(self.tr_text("act_clear_recent"), self)
+            act_clear.triggered.connect(self._clear_recent_files)
+            self.file_menu.addAction(act_clear)
+        else:
+            act_none = QAction(self.tr_text("act_recent_empty"), self)
+            act_none.setEnabled(False)
+            self.file_menu.addAction(act_none)
+
+        self.file_menu.addSeparator()
+
+        self.act_exit = QAction(self.tr_text("act_exit"), self)
+        self.act_exit.setShortcut(QKeySequence("Ctrl+Q"))
+        self.act_exit.triggered.connect(self.close)
+        self.file_menu.addAction(self.act_exit)
+
+    def _refresh_meta_label(self):
+        if self.project.notes:
+            num, denom = self.project.time_sig
+            key_display = self.project.song_key
+            if self.project.song_key_is_estimated and key_display != "—":
+                key_display += self.tr_text("key_auto_suffix")
+            self.lbl_meta.setText(
+                self.tr_text("lbl_meta").format(num=num, denom=denom, bpm=self.project.bpm, key=key_display)
+            )
+        else:
+            self.lbl_meta.setText(self.tr_text("lbl_meta_empty"))
+
+    def eventFilter(self, obj, event):
+        if QApplication.activeModalWidget() is not None:
+            return super().eventFilter(obj, event)
+
+        etype = event.type()
+        if etype == QEvent.Type.MouseButtonPress and obj in (self.canvas, self.minimap, self.karaoke_bar):
+            fw = QApplication.focusWidget()
+            if fw is not None and fw is not self.canvas:
+                fw.clearFocus()
+            self.canvas.setFocus()
+
+        if etype in (QEvent.Type.ShortcutOverride, QEvent.Type.KeyPress):
+            if event.key() == Qt.Key.Key_Space:
+                fw = QApplication.focusWidget()
+                if fw is not None and fw is not self.canvas:
+                    fw.clearFocus()
+                    self.canvas.setFocus()
+                if etype == QEvent.Type.ShortcutOverride:
+                    event.accept()
+                    return True
+                if not event.isAutoRepeat():
+                    self.toggle_play()
+                return True
+
+        return super().eventFilter(obj, event)
+
+    def _init_viewport_position(self):
+        self._sync_scrollbars()
+        target_y = (ModernTabCanvas.MAX_DIATONIC - 35) * self.canvas.row_height - 120
+        self.vbar.setValue(max(0, target_y))
+        self.canvas.setFocus()
+
+    def _sync_scrollbars(self):
+        if not hasattr(self, "hbar"):
+            return
+
+        total_ms = max(1.0, self.project.total_duration_ms + 500.0)
+        vis_ms = self.canvas.get_visible_duration_ms()
+        max_h_ms = max(0, int(total_ms - vis_ms * 0.5))
+
+        self.hbar.blockSignals(True)
+        self.hbar.setRange(0, max_h_ms)
+        self.hbar.setPageStep(max(100, int(vis_ms * 0.85)))
+        self.hbar.setSingleStep(max(50, int(vis_ms * 0.1)))
+        self.hbar.setValue(int(self.canvas.view_start_ms))
+        self.hbar.blockSignals(False)
+
+        total_h = self.canvas.get_total_content_height()
+        vis_h = max(100, self.canvas.height())
+        max_v = max(0, total_h - vis_h)
+
+        self.vbar.blockSignals(True)
+        self.vbar.setRange(0, max_v)
+        self.vbar.setPageStep(vis_h)
+        self.vbar.setSingleStep(self.canvas.row_height * 2)
+        self.vbar.setValue(int(self.canvas.scroll_y))
+        self.vbar.blockSignals(False)
+
+        self.minimap.update()
+
+    def _on_hbar_moved(self, val: int):
+        self.canvas.set_view_start_ms(float(val))
+        self.minimap.update()
+
+    def _on_vbar_moved(self, val: int):
+        self.canvas.set_scroll_y(val)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._sync_scrollbars()
+
+    def dragEnterEvent(self, event):
+        if event.mimeData().hasUrls():
+            for url in event.mimeData().urls():
+                if url.toLocalFile().lower().endswith((".mid", ".midi", ".kar")):
+                    event.acceptProposedAction()
+                    return
+
+    def dropEvent(self, event):
+        for url in event.mimeData().urls():
+            path = url.toLocalFile()
+            if path.lower().endswith((".mid", ".midi", ".kar")):
+                self.load_midi_path(path)
+                break
+
+    def _rebuild_language_menu(self):
+        self.lang_menu.clear()
+        group = QActionGroup(self)
+        group.setExclusive(True)
+        for code, mapping in self.translations.items():
+            name = mapping.get("_lang_name", code.upper())
+            act = QAction(name, self)
+            act.setCheckable(True)
+            act.setChecked(code == self.current_lang)
+            act.triggered.connect(lambda checked, c=code: self.apply_language(c))
+            group.addAction(act)
+            self.lang_menu.addAction(act)
+
+        self.lang_menu.addSeparator()
+        self.act_export_lang = QAction(self.tr_text("act_export_lang"), self)
+        self.act_export_lang.triggered.connect(self.export_translation_templates)
+        self.lang_menu.addAction(self.act_export_lang)
+
+    def init_ui(self):
+        self.setStyleSheet("""
+            QToolBar {
+                spacing: 5px;
+                padding: 4px 6px;
+                background-color: #21252B;
+                border-bottom: 1px solid #181A1F;
+                color: #E6E6E6;
+            }
+            QToolBar::separator {
+                width: 1px;
+                background-color: #3E4451;
+                margin: 3px 5px;
+            }
+            QToolBar QLabel {
+                color: #ABB2BF;
+                font-size: 12px;
+            }
+            QPushButton {
+                background-color: #2C313A;
+                color: #E6E6E6;
+                border: 1px solid #3E4451;
+                border-radius: 4px;
+                padding: 4px 8px;
+                font-size: 12px;
+            }
+            QPushButton:hover {
+                background-color: #3A404B;
+                border-color: #528BFF;
+            }
+            QPushButton:checked {
+                background-color: #2B5B84;
+                border-color: #61AFEF;
+                color: #FFFFFF;
+                font-weight: bold;
+            }
+            QPushButton:disabled {
+                color: #636B78;
+                background-color: #22262E;
+                border-color: #2E3440;
+            }
+            QPushButton#PlayerTransportBtn {
+                font-size: 14px;
+                font-weight: bold;
+                padding: 3px 0px;
+                min-width: 34px;
+                max-width: 34px;
+            }
+            QPushButton#TrackGearBtn {
+                font-size: 14px;
+                padding: 1px 0px;
+                min-width: 26px;
+                max-width: 26px;
+                min-height: 22px;
+                max-height: 22px;
+            }
+            QComboBox {
+                background-color: #2C313A;
+                color: #F0F0F0;
+                border: 1px solid #3E4451;
+                border-radius: 4px;
+                padding: 3px 8px;
+                font-size: 12px;
+            }
+            QComboBox:hover {
+                border-color: #528BFF;
+            }
+            QComboBox QAbstractItemView {
+                background-color: #21252B;
+                color: #F0F0F0;
+                border: 1px solid #528BFF;
+                selection-background-color: #2B5B84;
+                selection-color: #FFFFFF;
+                outline: 0px;
+                padding: 4px;
+            }
+            QComboBox QAbstractItemView::item {
+                min-height: 24px;
+                padding: 3px 8px;
+            }
+            QComboBox QAbstractItemView::item:hover {
+                background-color: #323842;
+                color: #FFFFFF;
+            }
+            QMenu {
+                background-color: #21252B;
+                color: #F0F0F0;
+                border: 1px solid #528BFF;
+                padding: 4px;
+            }
+            QMenu::item {
+                padding: 5px 20px 5px 12px;
+                border-radius: 3px;
+            }
+            QMenu::item:selected {
+                background-color: #2B5B84;
+                color: #FFFFFF;
+            }
+            QMenu::item:disabled {
+                color: #636B78;
+            }
+            QMenu::separator {
+                height: 1px;
+                background: #3E4451;
+                margin: 4px 6px;
+            }
+            QScrollBar:horizontal#StudioHBar {
+                background: #14161A;
+                height: 16px;
+                border-top: 1px solid #2C313A;
+            }
+            QScrollBar::handle:horizontal#StudioHBar {
+                background: #2ECC71;
+                min-width: 45px;
+                border-radius: 6px;
+                margin: 2px;
+            }
+            QScrollBar::handle:horizontal#StudioHBar:hover {
+                background: #58D68D;
+            }
+            QScrollBar:vertical#StudioVBar {
+                background: #14161A;
+                width: 16px;
+                border-left: 1px solid #2C313A;
+            }
+            QScrollBar::handle:vertical#StudioVBar {
+                background: #3498DB;
+                min-height: 45px;
+                border-radius: 6px;
+                margin: 2px;
+            }
+            QScrollBar::handle:vertical#StudioVBar:hover {
+                background: #5DADE2;
+            }
+            QScrollBar::add-line#StudioHBar, QScrollBar::sub-line#StudioHBar,
+            QScrollBar::add-line#StudioVBar, QScrollBar::sub-line#StudioVBar {
+                width: 0px;
+                height: 0px;
+            }
+        """)
+
+        # --- Верхня панель 1 ---
+        tb_main = QToolBar("Main Toolbar")
+        tb_main.setMovable(False)
+        self.addToolBar(Qt.ToolBarArea.TopToolBarArea, tb_main)
+
+        self.btn_file = QPushButton()
+        self.btn_file.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.file_menu = QMenu(self)
+        self.file_menu.setToolTipsVisible(True)
+        self._rebuild_file_menu()
+        self.btn_file.setMenu(self.file_menu)
+        tb_main.addWidget(self.btn_file)
+
+        self.lbl_meta = QLabel()
+        self.lbl_meta.setStyleSheet("font-weight: bold; color: #61AFEF; margin-left: 6px;")
+        tb_main.addWidget(self.lbl_meta)
+
+        left_spacer = QWidget()
+        left_spacer.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        tb_main.addWidget(left_spacer)
+
+        self.btn_prev = QPushButton("⏮")
+        self.btn_prev.setObjectName("PlayerTransportBtn")
+        self.btn_prev.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.btn_prev.clicked.connect(self.rewind_to_start)
+        tb_main.addWidget(self.btn_prev)
+
+        self.btn_play = QPushButton("▶")
+        self.btn_play.setObjectName("PlayerTransportBtn")
+        self.btn_play.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.btn_play.clicked.connect(self.toggle_play)
+        tb_main.addWidget(self.btn_play)
+
+        self.btn_stop = QPushButton("⏹")
+        self.btn_stop.setObjectName("PlayerTransportBtn")
+        self.btn_stop.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.btn_stop.clicked.connect(self.stop_playback)
+        tb_main.addWidget(self.btn_stop)
+
+        self.btn_loop = QPushButton("🔁")
+        self.btn_loop.setObjectName("PlayerTransportBtn")
+        self.btn_loop.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.btn_loop.setCheckable(True)
+        tb_main.addWidget(self.btn_loop)
+
+        self.btn_count_in = QPushButton("123")
+        self.btn_count_in.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.btn_count_in.setCheckable(True)
+        self.btn_count_in.setFixedWidth(38)
+        tb_main.addWidget(self.btn_count_in)
+
+        self.btn_metronome = QPushButton("⏱")
+        self.btn_metronome.setObjectName("PlayerTransportBtn")
+        self.btn_metronome.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.btn_metronome.setCheckable(True)
+        self.btn_metronome.toggled.connect(self.on_metronome_toggled)
+        tb_main.addWidget(self.btn_metronome)
+
+        tb_main.addSeparator()
+
+        self.lbl_speed = QLabel()
+        self.lbl_speed.setFixedWidth(82)
+        tb_main.addWidget(self.lbl_speed)
+
+        self.slider_speed = ResettableSlider(Qt.Orientation.Horizontal, default_value=100)
+        self.slider_speed.setFixedWidth(95)
+        self.slider_speed.setRange(25, 175)
+        self.slider_speed.setValue(100)
+        self.slider_speed.valueChanged.connect(self.on_speed_changed)
+        tb_main.addWidget(self.slider_speed)
+
+        right_spacer = QWidget()
+        right_spacer.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        tb_main.addWidget(right_spacer)
+
+        self.btn_toggle_tracks = QPushButton()
+        self.btn_toggle_tracks.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.btn_toggle_tracks.setCheckable(True)
+        self.btn_toggle_tracks.setChecked(True)
+        self.btn_toggle_tracks.setShortcut(QKeySequence("Tab"))
+        self.btn_toggle_tracks.toggled.connect(self.toggle_tracks_panel)
+        tb_main.addWidget(self.btn_toggle_tracks)
+
+        self.btn_fullscreen = QPushButton("⛶")
+        self.btn_fullscreen.setObjectName("PlayerTransportBtn")
+        self.btn_fullscreen.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.btn_fullscreen.setCheckable(True)
+        self.btn_fullscreen.setShortcut(QKeySequence("F11"))
+        self.btn_fullscreen.toggled.connect(self.toggle_fullscreen)
+        tb_main.addWidget(self.btn_fullscreen)
+
+        # --- Верхня панель 2 ---
+        self.addToolBarBreak(Qt.ToolBarArea.TopToolBarArea)
+        tb_view = QToolBar("View Toolbar")
+        tb_view.setMovable(False)
+        self.addToolBar(Qt.ToolBarArea.TopToolBarArea, tb_view)
+
+        self.lbl_harp = QLabel()
+        tb_view.addWidget(self.lbl_harp)
+        self.harp_combo = QComboBox()
+        self.harp_combo.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.harp_combo.addItems(HarmonicaMapper.HARP_TYPES)
+        self.harp_combo.currentTextChanged.connect(self.on_harp_changed)
+        tb_view.addWidget(self.harp_combo)
+
+        self.key_combo = QComboBox()
+        self.key_combo.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.key_combo.addItems(list(HarmonicaMapper.KEY_SHIFTS.keys()))
+        self.key_combo.currentTextChanged.connect(self.on_key_changed)
+        tb_view.addWidget(self.key_combo)
+
+        tb_view.addSeparator()
+
+        self.lbl_tab_view = QLabel()
+        tb_view.addWidget(self.lbl_tab_view)
+        self.tab_display_combo = QComboBox()
+        self.tab_display_combo.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.tab_display_combo.addItem("", "holes")
+        self.tab_display_combo.addItem("", "notes")
+        self.tab_display_combo.currentIndexChanged.connect(self.on_tab_display_mode_changed)
+        tb_view.addWidget(self.tab_display_combo)
+
+        self.lbl_color = QLabel()
+        tb_view.addWidget(self.lbl_color)
+        self.color_mode_combo = QComboBox()
+        self.color_mode_combo.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.color_mode_combo.addItem("", "track")
+        self.color_mode_combo.addItem("", "action")
+        self.color_mode_combo.currentIndexChanged.connect(self.on_color_mode_changed)
+        tb_view.addWidget(self.color_mode_combo)
+
+        self.lbl_scroll = QLabel()
+        tb_view.addWidget(self.lbl_scroll)
+        self.scroll_mode_combo = QComboBox()
+        self.scroll_mode_combo.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.scroll_mode_combo.addItem("", "smooth")
+        self.scroll_mode_combo.addItem("", "page")
+        self.scroll_mode_combo.addItem("", "off")
+        self.scroll_mode_combo.currentIndexChanged.connect(self.on_scroll_mode_changed)
+        tb_view.addWidget(self.scroll_mode_combo)
+
+        tb_view.addSeparator()
+
+        self.lbl_toolbar_zx = QLabel("X:")
+        self.lbl_toolbar_zx.setStyleSheet("font-weight: bold; color: #2ECC71;")
+        tb_view.addWidget(self.lbl_toolbar_zx)
+
+        self.slider_zoom_x = ResettableSlider(Qt.Orientation.Horizontal, default_value=9)
+        self.slider_zoom_x.setFixedWidth(78)
+        self.slider_zoom_x.setRange(3, 35)
+        self.slider_zoom_x.setValue(9)
+        self.slider_zoom_x.valueChanged.connect(self.on_zoom_x)
+        tb_view.addWidget(self.slider_zoom_x)
+
+        self.lbl_toolbar_zy = QLabel("Y:")
+        self.lbl_toolbar_zy.setStyleSheet("font-weight: bold; color: #3498DB; margin-left: 4px;")
+        tb_view.addWidget(self.lbl_toolbar_zy)
+
+        self.slider_zoom_y = ResettableSlider(Qt.Orientation.Horizontal, default_value=22)
+        self.slider_zoom_y.setFixedWidth(78)
+        self.slider_zoom_y.setRange(14, 38)
+        self.slider_zoom_y.setValue(22)
+        self.slider_zoom_y.valueChanged.connect(self.on_zoom_y)
+        tb_view.addWidget(self.slider_zoom_y)
+
+        tb_view.addSeparator()
+
+        self.btn_tools = QPushButton()
+        self.btn_tools.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        tools_menu = QMenu(self)
+        self.transpose_menu = tools_menu.addMenu("")
+
+        self.act_all_up = QAction(self)
+        self.act_all_up.setShortcut(QKeySequence("Ctrl+U"))
+        self.act_all_up.triggered.connect(lambda: self.transpose_scope(1, "all"))
+        self.transpose_menu.addAction(self.act_all_up)
+
+        self.act_all_down = QAction(self)
+        self.act_all_down.setShortcut(QKeySequence("Ctrl+D"))
+        self.act_all_down.triggered.connect(lambda: self.transpose_scope(-1, "all"))
+        self.transpose_menu.addAction(self.act_all_down)
+
+        self.transpose_menu.addSeparator()
+
+        self.act_all_oct_up = QAction(self)
+        self.act_all_oct_up.setShortcut(QKeySequence("Alt+Shift+U"))
+        self.act_all_oct_up.triggered.connect(lambda: self.transpose_scope(12, "all"))
+        self.transpose_menu.addAction(self.act_all_oct_up)
+
+        self.act_all_oct_down = QAction(self)
+        self.act_all_oct_down.setShortcut(QKeySequence("Alt+Shift+D"))
+        self.act_all_oct_down.triggered.connect(lambda: self.transpose_scope(-12, "all"))
+        self.transpose_menu.addAction(self.act_all_oct_down)
+
+        self.transpose_menu.addSeparator()
+
+        self.act_vis_oct_up = QAction(self)
+        self.act_vis_oct_up.setShortcut(QKeySequence("Alt+U"))
+        self.act_vis_oct_up.triggered.connect(lambda: self.transpose_scope(12, "visible"))
+        self.transpose_menu.addAction(self.act_vis_oct_up)
+
+        self.act_vis_oct_down = QAction(self)
+        self.act_vis_oct_down.setShortcut(QKeySequence("Alt+D"))
+        self.act_vis_oct_down.triggered.connect(lambda: self.transpose_scope(-12, "visible"))
+        self.transpose_menu.addAction(self.act_vis_oct_down)
+
+        self.transpose_menu.addSeparator()
+
+        self.act_sel_oct_up = QAction(self)
+        self.act_sel_oct_up.triggered.connect(lambda: self.transpose_scope(12, "selected"))
+        self.transpose_menu.addAction(self.act_sel_oct_up)
+
+        self.act_sel_oct_down = QAction(self)
+        self.act_sel_oct_down.triggered.connect(lambda: self.transpose_scope(-12, "selected"))
+        self.transpose_menu.addAction(self.act_sel_oct_down)
+
+        self.transpose_menu.addSeparator()
+
+        self.act_undo_transpose = QAction(self)
+        self.act_undo_transpose.setShortcut(QKeySequence("Ctrl+Z"))
+        self.act_undo_transpose.setEnabled(False)
+        self.act_undo_transpose.triggered.connect(self.undo_last_transpose)
+        self.transpose_menu.addAction(self.act_undo_transpose)
+
+        self.act_tr_reset = QAction(self)
+        self.act_tr_reset.triggered.connect(self.reset_all_transpose)
+        self.transpose_menu.addAction(self.act_tr_reset)
+
+        tools_menu.addSeparator()
+        self.act_clear_loop = QAction(self)
+        self.act_clear_loop.triggered.connect(lambda: self.canvas.clear_loop())
+        tools_menu.addAction(self.act_clear_loop)
+
+        tools_menu.addSeparator()
+        self.lang_menu = tools_menu.addMenu("")
+        self._rebuild_language_menu()
+
+        self.btn_tools.setMenu(tools_menu)
+        tb_view.addWidget(self.btn_tools)
+
+        self.btn_undo_tr = QPushButton("↩")
+        self.btn_undo_tr.setObjectName("PlayerTransportBtn")
+        self.btn_undo_tr.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.btn_undo_tr.setEnabled(False)
+        self.btn_undo_tr.clicked.connect(self.undo_last_transpose)
+        tb_view.addWidget(self.btn_undo_tr)
+
+        tb_view.addSeparator()
+
+        self.btn_colors = QPushButton()
+        self.btn_colors.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        color_menu = QMenu(self)
+        self.theme_actions = {}
+        color_items = [
+            ("theme_bg", "bg"),
+            ("theme_staff", "staff_line"),
+            ("theme_ledger", "ledger_line"),
+            ("theme_bar", "bar_line"),
+            ("theme_blow", "blow"),
+            ("theme_draw", "draw"),
+            ("theme_bend", "draw_bend"),
+            ("theme_slide", "slide"),
+            ("theme_playhead", "playhead"),
+        ]
+        for tr_key, theme_key in color_items:
+            act = QAction(self)
+            act.triggered.connect(lambda checked, k=theme_key: self.pick_theme_color(k))
+            color_menu.addAction(act)
+            self.theme_actions[tr_key] = act
+
+        color_menu.addSeparator()
+        self.act_dark = QAction(self)
+        self.act_dark.triggered.connect(lambda: self.apply_preset("dark"))
+        self.act_classic = QAction(self)
+        self.act_classic.triggered.connect(lambda: self.apply_preset("classic"))
+        color_menu.addAction(self.act_dark)
+        color_menu.addAction(self.act_classic)
+        self.btn_colors.setMenu(color_menu)
+        tb_view.addWidget(self.btn_colors)
+
+        self.btn_appearance = QPushButton()
+        self.btn_appearance.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.btn_appearance.clicked.connect(self.open_appearance_dialog)
+        tb_view.addWidget(self.btn_appearance)
+
+        # --- Центральна зона ---
+        central = QWidget()
+        self.setCentralWidget(central)
+        main_layout = QVBoxLayout(central)
+        main_layout.setContentsMargins(4, 4, 4, 4)
+
+        self.splitter = QSplitter(Qt.Orientation.Horizontal)
+
+        self.track_box = QGroupBox()
+        track_layout = QVBoxLayout(self.track_box)
+
+        btn_row1 = QHBoxLayout()
+        self.btn_show_all = QPushButton()
+        self.btn_show_all.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.btn_show_all.clicked.connect(lambda: self.set_column_state(0, True))
+        self.btn_show_none = QPushButton()
+        self.btn_show_none.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.btn_show_none.clicked.connect(lambda: self.set_column_state(0, False))
+        btn_row1.addWidget(self.btn_show_all)
+        btn_row1.addWidget(self.btn_show_none)
+        track_layout.addLayout(btn_row1)
+
+        btn_row2 = QHBoxLayout()
+        self.btn_play_all = QPushButton()
+        self.btn_play_all.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.btn_play_all.clicked.connect(lambda: self.set_column_state(1, True))
+        self.btn_play_none = QPushButton()
+        self.btn_play_none.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.btn_play_none.clicked.connect(lambda: self.set_column_state(1, False))
+        btn_row2.addWidget(self.btn_play_all)
+        btn_row2.addWidget(self.btn_play_none)
+        track_layout.addLayout(btn_row2)
+
+        self.track_table = QTableWidget(0, 5)
+        self.track_table.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.track_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.track_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.track_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        self.track_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        self.track_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        self.track_table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
+        self.track_table.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
+        self.track_table.verticalHeader().setVisible(False)
+        self.track_table.itemChanged.connect(self.on_track_table_changed)
+        self.track_table.cellClicked.connect(self.on_track_cell_clicked)
+        self.track_table.cellDoubleClicked.connect(self.on_track_cell_double_clicked)
+        track_layout.addWidget(self.track_table)
+        self.track_box.setMinimumWidth(280)
+        self.track_box.setMaximumWidth(340)
+
+        canvas_container = QWidget()
+        grid = QGridLayout(canvas_container)
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setSpacing(0)
+
+        self.canvas = ModernTabCanvas(self.project)
+        self.canvas.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.canvas.seek_requested.connect(self.on_canvas_seek)
+        self.canvas.viewport_changed.connect(self._sync_scrollbars)
+
+        self.vbar = QScrollBar(Qt.Orientation.Vertical)
+        self.vbar.setObjectName("StudioVBar")
+        self.vbar.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.vbar.valueChanged.connect(self._on_vbar_moved)
+
+        self.karaoke_bar = KaraokeBarWidget(self.project)
+        self.karaoke_bar.setVisible(False)
+
+        self.hbar = QScrollBar(Qt.Orientation.Horizontal)
+        self.hbar.setObjectName("StudioHBar")
+        self.hbar.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.hbar.valueChanged.connect(self._on_hbar_moved)
+
+        self.minimap = TimelineMinimapBar(self.project, self.canvas)
+        self.minimap.seek_requested.connect(self.on_minimap_seek)
+        self.canvas.loop_changed.connect(self.minimap.update)
+
+        grid.addWidget(self.canvas, 0, 0)
+        grid.addWidget(self.vbar, 0, 1)
+        grid.addWidget(self.karaoke_bar, 1, 0, 1, 2)
+        grid.addWidget(self.hbar, 2, 0)
+        grid.addWidget(self.minimap, 3, 0, 1, 2)
+        grid.setRowStretch(0, 1)
+        grid.setColumnStretch(0, 1)
+
+        self.splitter.addWidget(self.track_box)
+        self.splitter.addWidget(canvas_container)
+        self.splitter.setStretchFactor(1, 1)
+
+        main_layout.addWidget(self.splitter)
+
+    def apply_language(self, lang_code: str):
+        if lang_code not in self.translations:
+            lang_code = "uk"
+        self.current_lang = lang_code
+
+        self.setWindowTitle(self.tr_text("window_title"))
+        self.btn_file.setText(self.tr_text("btn_file"))
+        self.btn_file.setToolTip(self.tr_text("btn_file_tip"))
+        self._rebuild_file_menu()
+
+        self.btn_prev.setToolTip(self.tr_text("btn_prev_tip"))
+        self.btn_play.setToolTip(self.tr_text("btn_play_tip"))
+        self.btn_stop.setToolTip(self.tr_text("btn_stop_tip"))
+        self.btn_loop.setToolTip(self.tr_text("btn_loop_tip"))
+        self.btn_count_in.setToolTip(self.tr_text("btn_count_in_tip"))
+        self.btn_metronome.setToolTip(self.tr_text("btn_metronome_tip"))
+
+        self.lbl_speed.setText(self.tr_text("lbl_speed").format(val=self.slider_speed.value()))
+        self.slider_speed.setToolTip(self.tr_text("slider_speed_tip"))
+
+        self.lbl_scroll.setText(self.tr_text("lbl_scroll"))
+        self.scroll_mode_combo.setItemText(0, self.tr_text("scroll_smooth"))
+        self.scroll_mode_combo.setItemText(1, self.tr_text("scroll_page"))
+        self.scroll_mode_combo.setItemText(2, self.tr_text("scroll_off"))
+
+        self.slider_zoom_x.setToolTip(self.tr_text("zoom_x_tip"))
+        self.slider_zoom_y.setToolTip(self.tr_text("zoom_y_tip"))
+
+        self.lbl_harp.setText(self.tr_text("lbl_harp"))
+        self.key_combo.setToolTip(self.tr_text("key_tip"))
+
+        self.btn_tools.setText(self.tr_text("btn_tools"))
+        self.transpose_menu.setTitle(self.tr_text("menu_transpose"))
+        self.lang_menu.setTitle(self.tr_text("menu_language"))
+        self.act_all_up.setText(self.tr_text("act_all_up"))
+        self.act_all_down.setText(self.tr_text("act_all_down"))
+        self.act_all_oct_up.setText(self.tr_text("act_all_oct_up"))
+        self.act_all_oct_down.setText(self.tr_text("act_all_oct_down"))
+        self.act_vis_oct_up.setText(self.tr_text("act_vis_oct_up"))
+        self.act_vis_oct_down.setText(self.tr_text("act_vis_oct_down"))
+        self.act_sel_oct_up.setText(self.tr_text("act_sel_oct_up"))
+        self.act_sel_oct_down.setText(self.tr_text("act_sel_oct_down"))
+        self.act_undo_transpose.setText(self.tr_text("act_undo_transpose"))
+        self.btn_undo_tr.setToolTip(self.tr_text("act_undo_transpose"))
+        self.act_tr_reset.setText(self.tr_text("act_tr_reset"))
+        self.act_clear_loop.setText(self.tr_text("act_clear_loop"))
+        self._rebuild_language_menu()
+
+        self.btn_toggle_tracks.setText(self.tr_text("btn_tracks"))
+        self.btn_toggle_tracks.setToolTip(self.tr_text("btn_tracks_tip"))
+        self.btn_appearance.setText(self.tr_text("btn_appearance"))
+        self.btn_appearance.setToolTip(self.tr_text("btn_appearance_tip"))
+        self.btn_fullscreen.setToolTip(self.tr_text("btn_fullscreen_tip"))
+
+        self._refresh_meta_label()
+
+        self.lbl_tab_view.setText(self.tr_text("lbl_tab_view"))
+        self.tab_display_combo.setItemText(0, self.tr_text("view_holes"))
+        self.tab_display_combo.setItemText(1, self.tr_text("view_notes"))
+
+        self.lbl_color.setText(self.tr_text("lbl_color"))
+        self.color_mode_combo.setItemText(0, self.tr_text("color_track"))
+        self.color_mode_combo.setItemText(1, self.tr_text("color_action"))
+
+        self.btn_colors.setText(self.tr_text("btn_theme"))
+        for tr_key, act in self.theme_actions.items():
+            act.setText(self.tr_text(tr_key))
+        self.act_dark.setText(self.tr_text("preset_dark"))
+        self.act_classic.setText(self.tr_text("preset_classic"))
+
+        self.track_box.setTitle(self.tr_text("group_tracks"))
+        self.btn_show_all.setText(self.tr_text("btn_show_all"))
+        self.btn_show_none.setText(self.tr_text("btn_show_none"))
+        self.btn_play_all.setText(self.tr_text("btn_play_all"))
+        self.btn_play_none.setText(self.tr_text("btn_play_none"))
+        self.track_table.setHorizontalHeaderLabels(["👁", "🔊", "🎨", self.tr_text("col_track"), "⚙"])
+        self.track_table.setToolTip(self.tr_text("track_hint"))
+
+        self.canvas.bar_label_prefix = self.tr_text("bar_prefix")
+        self.canvas.empty_hint_text = self.tr_text("empty_hint")
+        self.canvas.update()
+        self.canvas.setFocus()
+
+    def save_settings(self):
+        s = self.settings
+        s.setValue("geometry", self.saveGeometry())
+        s.setValue("language", self.current_lang)
+        s.setValue("recent_files", self.recent_files)
+        s.setValue("harp_type", self.harp_combo.currentText())
+        s.setValue("harp_key", self.key_combo.currentText())
+        s.setValue("scroll_mode", self.scroll_mode_combo.currentData())
+        s.setValue("tab_display_mode", self.tab_display_combo.currentData())
+        s.setValue("color_mode", self.color_mode_combo.currentData())
+        s.setValue("font_family", self.canvas.tab_font_family)
+        s.setValue("font_size", self.canvas.tab_font_size)
+        s.setValue("tab_height_scale", int(round(self.canvas.tab_height_scale * 100)))
+        s.setValue("zoom_x", self.slider_zoom_x.value())
+        s.setValue("zoom_y", self.slider_zoom_y.value())
+        s.setValue("loop_enabled", self.btn_loop.isChecked())
+        s.setValue("count_in_enabled", self.btn_count_in.isChecked())
+        s.setValue("metronome_enabled", self.btn_metronome.isChecked())
+        s.setValue("tracks_visible", self.btn_toggle_tracks.isChecked())
+        for k, col in self.canvas.theme.items():
+            s.setValue(f"theme/{k}", col.name())
+
+    def load_settings(self):
+        s = self.settings
+        geom = s.value("geometry")
+        if isinstance(geom, QByteArray):
+            self.restoreGeometry(geom)
+
+        lang = s.value("language", "uk", type=str)
+        if lang in self.translations:
+            self.current_lang = lang
+
+        raw_recent = s.value("recent_files", [])
+        if isinstance(raw_recent, list):
+            self.recent_files = [str(p) for p in raw_recent if p][:self.MAX_RECENT_FILES]
+        elif isinstance(raw_recent, str) and raw_recent:
+            self.recent_files = [raw_recent]
+
+        harp = s.value("harp_type", type=str)
+        if harp and self.harp_combo.findText(harp) >= 0:
+            self.harp_combo.setCurrentText(harp)
+
+        key = s.value("harp_key", type=str)
+        if key and self.key_combo.findText(key) >= 0:
+            self.key_combo.setCurrentText(key)
+
+        sm = s.value("scroll_mode", "smooth", type=str)
+        idx = self.scroll_mode_combo.findData(sm)
+        if idx >= 0:
+            self.scroll_mode_combo.setCurrentIndex(idx)
+
+        tdm = s.value("tab_display_mode", "holes", type=str)
+        idx = self.tab_display_combo.findData(tdm)
+        if idx >= 0:
+            self.tab_display_combo.setCurrentIndex(idx)
+        else:
+            self.tab_display_combo.setCurrentIndex(0)
+
+        cm = s.value("color_mode", "track", type=str)
+        idx = self.color_mode_combo.findData(cm)
+        if idx >= 0:
+            self.color_mode_combo.setCurrentIndex(idx)
+
+        self.canvas.tab_font_family = s.value("font_family", "JetBrains Mono", type=str)
+        self.canvas.tab_font_size = s.value("font_size", 12, type=int)
+        self.canvas.tab_height_scale = s.value("tab_height_scale", 135, type=int) / 100.0
+
+        zx = s.value("zoom_x", 9, type=int)
+        zy = s.value("zoom_y", 22, type=int)
+        self.slider_zoom_x.setValue(zx)
+        self.slider_zoom_y.setValue(zy)
+
+        self.btn_loop.setChecked(s.value("loop_enabled", False, type=bool))
+        self.btn_count_in.setChecked(s.value("count_in_enabled", False, type=bool))
+        self.btn_metronome.setChecked(s.value("metronome_enabled", False, type=bool))
+        self.btn_toggle_tracks.setChecked(s.value("tracks_visible", True, type=bool))
+
+        for k in list(self.canvas.theme.keys()):
+            hex_val = s.value(f"theme/{k}", type=str)
+            if hex_val and QColor(hex_val).isValid():
+                self.canvas.theme[k] = QColor(hex_val)
+
+        self.canvas.invalidate_cache()
+        self.canvas.setFocus()
+
+    def open_appearance_dialog(self):
+        dlg = AppearanceSettingsDialog(self)
+        dlg.exec()
+        self.canvas.setFocus()
+
+    def open_track_settings_dialog(self, track_idx: int):
+        dlg = TrackSettingsDialog(self, track_idx)
+        dlg.exec()
+        self.canvas.setFocus()
+
+    def toggle_tracks_panel(self, visible: bool):
+        self.track_box.setVisible(visible)
+        QTimer.singleShot(10, self._sync_scrollbars)
+
+    def toggle_fullscreen(self, full: bool):
+        if full:
+            self.showFullScreen()
+        else:
+            self.showNormal()
+
+    def on_scroll_mode_changed(self):
+        self.scroll_mode = self.scroll_mode_combo.currentData()
+        self.canvas.setFocus()
+
+    def on_metronome_toggled(self, checked: bool):
+        self.engine.metronome_enabled = checked
+        self.canvas.setFocus()
+
+    def on_tab_display_mode_changed(self):
+        self.canvas.tab_display_mode = self.tab_display_combo.currentData()
+        self.canvas.invalidate_cache()
+        self.canvas.setFocus()
+
+    def open_file(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self, self.tr_text("dlg_open_title"), "", "MIDI/Karaoke (*.mid *.midi *.kar)"
+        )
+        if path:
+            self.load_midi_path(path)
+        self.canvas.setFocus()
+
+    def _update_undo_transpose_state(self):
+        has_hist = len(self.project.transpose_history) > 0
+        self.act_undo_transpose.setEnabled(has_hist)
+        self.btn_undo_tr.setEnabled(has_hist)
+
+    def load_midi_path(self, path: str):
+        self.stop_playback()
+        self.canvas.clear_loop()
+        self.canvas.set_highlighted_track(None)
+        self.project.load_file(path)
+        self._add_recent_file(path)
+        self._update_undo_transpose_state()
+        self._refresh_meta_label()
+
+        has_lyrics = len(self.project.lyrics) > 0
+        self.karaoke_bar.setVisible(has_lyrics)
+        self.karaoke_bar.set_time_ms(0.0)
+
+        self.track_table.blockSignals(True)
+        self.track_table.setRowCount(0)
+        for row, (t_idx, name) in enumerate(self.project.tracks_info.items()):
+            self.track_table.insertRow(row)
+
+            chk_vis = QTableWidgetItem()
+            chk_vis.setFlags(Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
+            chk_vis.setCheckState(Qt.CheckState.Checked)
+            chk_vis.setData(Qt.ItemDataRole.UserRole, t_idx)
+
+            chk_aud = QTableWidgetItem()
+            chk_aud.setFlags(Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
+            chk_aud.setCheckState(Qt.CheckState.Checked)
+            chk_aud.setData(Qt.ItemDataRole.UserRole, t_idx)
+
+            color_cell = QTableWidgetItem("  ■  ")
+            color_cell.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
+            color_cell.setData(Qt.ItemDataRole.UserRole, t_idx)
+            color_cell.setForeground(QBrush(self.project.track_colors[t_idx]))
+            color_cell.setToolTip(self.tr_text("dlg_color_track"))
+
+            lbl_name = QTableWidgetItem(f"[{t_idx}] {name}")
+            lbl_name.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
+            lbl_name.setData(Qt.ItemDataRole.UserRole, t_idx)
+
+            gear_btn = QPushButton("⚙")
+            gear_btn.setObjectName("TrackGearBtn")
+            gear_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            gear_btn.setToolTip(self.tr_text("track_gear_tip"))
+            gear_btn.clicked.connect(lambda checked, tr=t_idx: self.open_track_settings_dialog(tr))
+
+            self.track_table.setItem(row, 0, chk_vis)
+            self.track_table.setItem(row, 1, chk_aud)
+            self.track_table.setItem(row, 2, color_cell)
+            self.track_table.setItem(row, 3, lbl_name)
+            self.track_table.setCellWidget(row, 4, gear_btn)
+
+        self.track_table.blockSignals(False)
+
+        self.rewind_to_start()
+        self._sync_scrollbars()
+        self.canvas.setFocus()
+
+    def _sync_visibility_checkboxes(self):
+        self.track_table.blockSignals(True)
+        for row in range(self.track_table.rowCount()):
+            item = self.track_table.item(row, 0)
+            if item:
+                t_idx = item.data(Qt.ItemDataRole.UserRole)
+                is_vis = t_idx in self.project.visible_tracks
+                item.setCheckState(Qt.CheckState.Checked if is_vis else Qt.CheckState.Unchecked)
+        self.track_table.blockSignals(False)
+
+    def on_track_cell_clicked(self, row: int, col: int):
+        item = self.track_table.item(row, 0)
+        if not item:
+            return
+        t_idx = item.data(Qt.ItemDataRole.UserRole)
+
+        if col == 2:
+            color_item = self.track_table.item(row, 2)
+            curr = self.project.track_colors[t_idx]
+            new_c = QColorDialog.getColor(curr, self, self.tr_text("dlg_color_track"))
+            if new_c.isValid():
+                self.project.track_colors[t_idx] = new_c
+                color_item.setForeground(QBrush(new_c))
+                self.canvas.invalidate_cache()
+            self.canvas.setFocus()
+            return
+
+        if col != 3:
+            return
+
+        if self.canvas.highlighted_track == t_idx:
+            self.canvas.set_highlighted_track(None)
+            self.track_table.clearSelection()
+        else:
+            if t_idx not in self.project.visible_tracks:
+                self.project.visible_tracks.add(t_idx)
+                self._sync_visibility_checkboxes()
+            self.canvas.set_highlighted_track(t_idx)
+        self.canvas.setFocus()
+
+    def on_track_cell_double_clicked(self, row: int, col: int):
+        if col != 3:
+            return
+        item = self.track_table.item(row, 0)
+        if not item:
+            return
+        t_idx = item.data(Qt.ItemDataRole.UserRole)
+
+        self.project.visible_tracks = {t_idx}
+        self._sync_visibility_checkboxes()
+        self.canvas.set_highlighted_track(None)
+        self.canvas.invalidate_cache()
+        self.canvas.setFocus()
+
+    def on_track_table_changed(self, item: QTableWidgetItem):
+        col = item.column()
+        t_idx = item.data(Qt.ItemDataRole.UserRole)
+        checked = (item.checkState() == Qt.CheckState.Checked)
+
+        if col == 0:
+            if checked:
+                self.project.visible_tracks.add(t_idx)
+            else:
+                self.project.visible_tracks.discard(t_idx)
+                if self.canvas.highlighted_track == t_idx:
+                    self.canvas.set_highlighted_track(None)
+            self.canvas.invalidate_cache()
+        elif col == 1:
+            if checked:
+                self.project.audible_tracks.add(t_idx)
+            else:
+                self.project.audible_tracks.discard(t_idx)
+                self.engine.mute_track_now(t_idx)
+        self.canvas.setFocus()
+
+    def set_column_state(self, col: int, checked: bool):
+        self.track_table.blockSignals(True)
+        state = Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked
+        for row in range(self.track_table.rowCount()):
+            item = self.track_table.item(row, col)
+            item.setCheckState(state)
+            t_idx = item.data(Qt.ItemDataRole.UserRole)
+            if col == 0:
+                if checked:
+                    self.project.visible_tracks.add(t_idx)
+                else:
+                    self.project.visible_tracks.clear()
+            elif col == 1:
+                if checked:
+                    self.project.audible_tracks.add(t_idx)
+                else:
+                    self.project.audible_tracks.clear()
+                    self.engine.mute_track_now(t_idx)
+        self.track_table.blockSignals(False)
+        if col == 0:
+            self.canvas.set_highlighted_track(None)
+            self.canvas.invalidate_cache()
+        self.canvas.setFocus()
+
+    def _start_engine_immediately(self):
+        vis_ms = max(1.0, self.canvas.get_visible_duration_ms())
+        rel_pos = (self.canvas.playhead_ms - self.canvas.view_start_ms) / vis_ms
+        if 0.05 <= rel_pos <= 0.85:
+            self._smooth_anchor_ratio = rel_pos
+        else:
+            self._smooth_anchor_ratio = 0.35
+
+        self.engine.seek(self.canvas.playhead_ms)
+        self.engine.play()
+        self.ui_timer.start()
+        self.btn_play.setText("⏸")
+
+    def _on_count_in_tick(self):
+        if not self._count_in_active:
+            self._count_in_timer.stop()
+            return
+        if self._count_in_remaining > 0:
+            total_beats = max(1, self.project.time_sig[0])
+            is_first_beat = (self._count_in_remaining == total_beats)
+            self.engine.play_metronome_click(strong=is_first_beat)
+            self.btn_count_in.setText(str(self._count_in_remaining))
+            self._count_in_remaining -= 1
+        else:
+            self._count_in_active = False
+            self._count_in_timer.stop()
+            self.btn_count_in.setText("123")
+            self._start_engine_immediately()
+
+    def toggle_play(self):
+        if not self.project.notes:
+            return
+
+        if self._count_in_active:
+            self._count_in_active = False
+            self._count_in_timer.stop()
+            self.btn_count_in.setText("123")
+            self.btn_play.setText("▶")
+            return
+
+        if not self.engine.is_playing():
+            if (
+                self.btn_loop.isChecked()
+                and self.canvas.loop_start_ms is not None
+                and self.canvas.loop_end_ms is not None
+                and (self.canvas.playhead_ms < self.canvas.loop_start_ms or self.canvas.playhead_ms >= self.canvas.loop_end_ms)
+            ):
+                self.canvas.playhead_ms = self.canvas.loop_start_ms
+                self.canvas.update()
+
+            if self.btn_count_in.isChecked():
+                beats = max(1, self.project.time_sig[0])
+                beat_ms = int((60000.0 / max(20.0, self.project.bpm)) / max(0.25, self.engine.speed))
+                self._count_in_active = True
+                self._count_in_remaining = beats
+                self.btn_play.setText("⏸")
+                self._on_count_in_tick()
+                self._count_in_timer.start(beat_ms)
+            else:
+                self._start_engine_immediately()
+        else:
+            self.engine.pause()
+            self.ui_timer.stop()
+            self.btn_play.setText("▶")
+
+    def stop_playback(self):
+        self._count_in_active = False
+        self._count_in_timer.stop()
+        self.btn_count_in.setText("123")
+        if self.engine.is_playing():
+            self.engine.pause()
+        self.ui_timer.stop()
+        self.btn_play.setText("▶")
+        self.rewind_to_start()
+
+    def rewind_to_start(self):
+        start_target = 0.0
+        if self.canvas.loop_start_ms is not None and self.canvas.loop_end_ms is not None:
+            start_target = self.canvas.loop_start_ms
+
+        self.engine.seek(start_target)
+        self.canvas.playhead_ms = start_target
+        self._smooth_anchor_ratio = 0.35
+        vis_ms = self.canvas.get_visible_duration_ms()
+        self.canvas.set_view_start_ms(max(0.0, start_target - vis_ms * 0.1))
+        self.karaoke_bar.set_time_ms(start_target)
+        self._sync_scrollbars()
+        self.canvas.update()
+
+    def on_canvas_seek(self, target_ms: float):
+        self.engine.seek(target_ms)
+        self.karaoke_bar.set_time_ms(target_ms)
+        vis_ms = max(1.0, self.canvas.get_visible_duration_ms())
+        rel_pos = (target_ms - self.canvas.view_start_ms) / vis_ms
+        if 0.05 <= rel_pos <= 0.85:
+            self._smooth_anchor_ratio = rel_pos
+        else:
+            self._smooth_anchor_ratio = 0.35
+        self.minimap.update()
+
+    def on_minimap_seek(self, target_ms: float):
+        self.canvas.playhead_ms = target_ms
+        self.engine.seek(target_ms)
+        self.karaoke_bar.set_time_ms(target_ms)
+        self._smooth_anchor_ratio = 0.35
+        vis_ms = self.canvas.get_visible_duration_ms()
+        self.canvas.set_view_start_ms(max(0.0, target_ms - vis_ms * 0.35))
+        self._sync_scrollbars()
+        self.canvas.update()
+
+    def on_speed_changed(self, val: int):
+        speed = val / 100.0
+        self.lbl_speed.setText(self.tr_text("lbl_speed").format(val=val))
+        self.engine.set_speed(speed)
+
+    def on_tick(self):
+        current_ms = self.engine.get_current_ms()
+
+        has_loop = (
+            self.btn_loop.isChecked()
+            and self.canvas.loop_start_ms is not None
+            and self.canvas.loop_end_ms is not None
+            and self.canvas.loop_end_ms > self.canvas.loop_start_ms
+        )
+        if has_loop and current_ms >= self.canvas.loop_end_ms:
+            loop_start = self.canvas.loop_start_ms
+            self.engine.seek(loop_start)
+            self.canvas.playhead_ms = loop_start
+            self.karaoke_bar.set_time_ms(loop_start)
+            vis_ms = self.canvas.get_visible_duration_ms()
+            if loop_start < self.canvas.view_start_ms or loop_start > self.canvas.view_start_ms + vis_ms * 0.85:
+                self.canvas.set_view_start_ms(max(0.0, loop_start - vis_ms * 0.1))
+            self._sync_scrollbars()
+            self.canvas.update()
+            return
+
+        if current_ms >= self.project.total_duration_ms + 400:
+            if self.btn_loop.isChecked():
+                self.engine.seek(0.0)
+                self.canvas.playhead_ms = 0.0
+                self.canvas.set_view_start_ms(0.0)
+                self.karaoke_bar.set_time_ms(0.0)
+                self._sync_scrollbars()
+                self.canvas.update()
+            else:
+                self.stop_playback()
+            return
+
+        self.canvas.playhead_ms = current_ms
+        self.karaoke_bar.set_time_ms(current_ms)
+        vis_ms = self.canvas.get_visible_duration_ms()
+
+        if self.scroll_mode == "smooth":
+            self._smooth_anchor_ratio += (0.35 - self._smooth_anchor_ratio) * 0.02
+            anchor_ms = vis_ms * self._smooth_anchor_ratio
+            if current_ms > self.canvas.view_start_ms + anchor_ms:
+                self.canvas.set_view_start_ms(current_ms - anchor_ms)
+        elif self.scroll_mode == "page":
+            page_end_ms = self.canvas.view_start_ms + vis_ms * 0.94
+            if current_ms >= page_end_ms or current_ms < self.canvas.view_start_ms:
+                self.canvas.set_view_start_ms(max(0.0, current_ms - vis_ms * 0.04))
+
+        self._sync_scrollbars()
+        self.canvas.update()
+
+    def on_harp_changed(self, text):
+        self.canvas.harp_type = text
+        self.canvas.invalidate_cache()
+        self.canvas.setFocus()
+
+    def on_key_changed(self, key):
+        self.canvas.harp_key = key
+        self.canvas.invalidate_cache()
+        self.canvas.setFocus()
+
+    def on_color_mode_changed(self, idx: int):
+        self.canvas.color_mode = self.color_mode_combo.currentData()
+        self.canvas.invalidate_cache()
+        self.canvas.setFocus()
+
+    def transpose_scope(self, semitones: int, scope: str):
+        if not self.project.notes:
+            return
+        target_tracks: set[int] | None = None
+        if scope == "visible":
+            target_tracks = set(self.project.visible_tracks)
+        elif scope == "selected":
+            if self.canvas.highlighted_track is not None:
+                target_tracks = {self.canvas.highlighted_track}
+            else:
+                row = self.track_table.currentRow()
+                if row >= 0:
+                    item = self.track_table.item(row, 0)
+                    if item:
+                        target_tracks = {item.data(Qt.ItemDataRole.UserRole)}
+            if not target_tracks:
+                return
+
+        was_playing = self.engine.is_playing()
+        pos = self.canvas.playhead_ms
+        if was_playing:
+            self.engine.pause()
+        self.project.transpose_tracks(semitones, target_tracks, record_history=True)
+        self._update_undo_transpose_state()
+        self._refresh_meta_label()
+        self.canvas.invalidate_cache()
+        self.engine.seek(pos)
+        if was_playing:
+            self.engine.play()
+        self.canvas.setFocus()
+
+    def undo_last_transpose(self):
+        if not self.project.transpose_history:
+            return
+        was_playing = self.engine.is_playing()
+        pos = self.canvas.playhead_ms
+        if was_playing:
+            self.engine.pause()
+        self.project.undo_transpose()
+        self._update_undo_transpose_state()
+        self._refresh_meta_label()
+        self.canvas.invalidate_cache()
+        self.engine.seek(pos)
+        if was_playing:
+            self.engine.play()
+        self.canvas.setFocus()
+
+    def reset_all_transpose(self):
+        was_playing = self.engine.is_playing()
+        pos = self.canvas.playhead_ms
+        if was_playing:
+            self.engine.pause()
+        self.project.reset_transpose()
+        self._update_undo_transpose_state()
+        self._refresh_meta_label()
+        self.canvas.invalidate_cache()
+        self.engine.seek(pos)
+        if was_playing:
+            self.engine.play()
+        self.canvas.setFocus()
+
+    def pick_theme_color(self, key):
+        color = QColorDialog.getColor(self.canvas.theme[key], self, self.tr_text("dlg_color_theme"))
+        if color.isValid():
+            self.canvas.theme[key] = color
+            self.canvas.invalidate_cache()
+            self.minimap.update()
+        self.canvas.setFocus()
+
+    def apply_preset(self, preset: str):
+        if preset == "classic":
+            self.canvas.theme.update({
+                "bg": QColor("#F5F6FA"),
+                "staff_line": QColor("#2F3640"),
+                "ledger_line": QColor("#E1E4E8"),
+                "bar_line": QColor("#7F8FA6"),
+                "bar_text": QColor("#2F3640"),
+                "text": QColor("#FFFFFF"),
+            })
+        else:
+            self.canvas.theme.update({
+                "bg": QColor("#181A1F"),
+                "staff_line": QColor("#5A6275"),
+                "ledger_line": QColor("#252932"),
+                "bar_line": QColor("#4B5363"),
+                "bar_text": QColor("#9AA4B8"),
+                "text": QColor("#FFFFFF"),
+            })
+        self.canvas.invalidate_cache()
+        self.minimap.update()
+        self.canvas.setFocus()
+
+    def on_zoom_x(self, val):
+        self.canvas.px_per_ms = val / 100.0
+        vis_ms = self.canvas.get_visible_duration_ms()
+        self.canvas.set_view_start_ms(max(0.0, self.canvas.playhead_ms - vis_ms * self._smooth_anchor_ratio))
+        self._sync_scrollbars()
+        self.canvas.update()
+
+    def on_zoom_y(self, val):
+        self.canvas.row_height = val
+        self._sync_scrollbars()
+        self.canvas.update()
+
+    def print_tabs(self):
+        printer = QPrinter(QPrinter.PrinterMode.HighResolution)
+        dialog = QPrintDialog(printer, self)
+        if dialog.exec() == QPrintDialog.DialogCode.Accepted:
+            self.canvas.export_multipage_pdf(printer)
+        self.canvas.setFocus()
+
+    def closeEvent(self, event):
+        self.save_settings()
+        self._count_in_timer.stop()
+        self.ui_timer.stop()
+        self.engine.shutdown()
+        super().closeEvent(event)
+
+
+if __name__ == "__main__":
+    app = QApplication(sys.argv)
+    window = HarmoTabApp()
+    window.show()
+    sys.exit(app.exec())

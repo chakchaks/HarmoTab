@@ -1,0 +1,809 @@
+import math
+from PyQt6.QtWidgets import QWidget
+from PyQt6.QtGui import QPainter, QColor, QPen, QFont, QBrush, QFontMetrics, QPageLayout, QPageSize
+from PyQt6.QtCore import Qt, QRectF, pyqtSignal, QMarginsF
+from PyQt6.QtPrintSupport import QPrinter
+from harmonica_models import HarmonicaMapper
+
+
+class KaraokeBarWidget(QWidget):
+    """Панель відображення слів караоке над нижнім скролбаром."""
+
+    def __init__(self, project):
+        super().__init__()
+        self.project = project
+        self.current_ms = 0.0
+        self.setFixedHeight(32)
+
+    def set_time_ms(self, ms: float):
+        self.current_ms = ms
+        self.update()
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        w = self.width()
+        h = self.height()
+
+        painter.fillRect(0, 0, w, h, QColor("#16191F"))
+        painter.setPen(QPen(QColor("#2E3440"), 1))
+        painter.drawLine(0, 0, w, 0)
+
+        lyrics = self.project.lyrics
+        if not lyrics:
+            return
+
+        active_idx = -1
+        for i, ev in enumerate(lyrics):
+            if ev.ms <= self.current_ms + 40.0:
+                active_idx = i
+            else:
+                break
+
+        start_i = max(0, active_idx - 8 if active_idx >= 0 else 0)
+        end_i = min(len(lyrics), start_i + 26)
+
+        font_normal = QFont()
+        font_normal.setStyleHint(QFont.StyleHint.SansSerif)
+        font_normal.setPixelSize(15)
+        font_bold = QFont()
+        font_bold.setStyleHint(QFont.StyleHint.SansSerif)
+        font_bold.setPixelSize(16)
+        font_bold.setBold(True)
+
+        x = 14
+        painter.setFont(font_normal)
+        painter.setPen(QPen(QColor("#61AFEF")))
+        painter.drawText(x, int(h * 0.68), "🎤 ")
+        x += 26
+
+        for i in range(start_i, end_i):
+            ev = lyrics[i]
+            if ev.is_new_line and i > start_i:
+                painter.setFont(font_normal)
+                painter.setPen(QPen(QColor("#4B5363")))
+                painter.drawText(x, int(h * 0.68), "  •  ")
+                x += QFontMetrics(font_normal).horizontalAdvance("  •  ")
+
+            if i == active_idx:
+                painter.setFont(font_bold)
+                painter.setPen(QPen(QColor("#2ECC71")))
+            elif i < active_idx:
+                painter.setFont(font_normal)
+                painter.setPen(QPen(QColor("#7F8C8D")))
+            else:
+                painter.setFont(font_normal)
+                painter.setPen(QPen(QColor("#E6E6E6")))
+
+            fm = QFontMetrics(painter.font())
+            tw = fm.horizontalAdvance(ev.text)
+            if x + tw > w - 12:
+                break
+            painter.drawText(x, int(h * 0.68), ev.text)
+            x += tw
+
+
+class TimelineMinimapBar(QWidget):
+    """Навігаційна панель над скролбаром із мітками тактів, позицією маркера та виділеним лупом."""
+    seek_requested = pyqtSignal(float)
+
+    def __init__(self, project, canvas):
+        super().__init__()
+        self.project = project
+        self.canvas = canvas
+        self.setFixedHeight(22)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton and self.project.total_duration_ms > 0:
+            ratio = max(0.0, min(1.0, event.position().x() / max(1, self.width())))
+            self.seek_requested.emit(ratio * self.project.total_duration_ms)
+
+    def mouseMoveEvent(self, event):
+        if event.buttons() & Qt.MouseButton.LeftButton and self.project.total_duration_ms > 0:
+            ratio = max(0.0, min(1.0, event.position().x() / max(1, self.width())))
+            self.seek_requested.emit(ratio * self.project.total_duration_ms)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        w = self.width()
+        h = self.height()
+        painter.fillRect(0, 0, w, h, QColor("#121418"))
+        painter.setPen(QPen(QColor("#2F3542"), 1))
+        painter.drawRect(0, 0, w - 1, h - 1)
+
+        total_ms = max(1.0, self.project.total_duration_ms)
+
+        if self.canvas.loop_start_ms is not None and self.canvas.loop_end_ms is not None:
+            lx1 = (self.canvas.loop_start_ms / total_ms) * w
+            lx2 = (self.canvas.loop_end_ms / total_ms) * w
+            painter.fillRect(QRectF(lx1, 1, max(3.0, lx2 - lx1), h - 2), QColor(46, 204, 113, 85))
+
+        font = QFont()
+        font.setStyleHint(QFont.StyleHint.SansSerif)
+        font.setPixelSize(10)
+        font.setBold(True)
+        painter.setFont(font)
+        for m in self.project.measures:
+            if m.ms > total_ms:
+                break
+            mx = (m.ms / total_ms) * w
+            if m.bar_number == 1 or m.bar_number % 4 == 0:
+                painter.setPen(QPen(QColor("#57606F"), 1.2))
+                painter.drawLine(int(mx), 2, int(mx), h - 2)
+                painter.setPen(QPen(QColor("#A4B0BE")))
+                painter.drawText(int(mx + 3), h - 6, str(m.bar_number))
+            else:
+                painter.setPen(QPen(QColor("#2F3542"), 0.8))
+                painter.drawLine(int(mx), h - 6, int(mx), h - 2)
+
+        vis_start_ms = self.canvas.view_start_ms
+        vis_dur_ms = self.canvas.get_visible_duration_ms()
+        vx = (vis_start_ms / total_ms) * w
+        vw = max(12.0, (vis_dur_ms / total_ms) * w)
+        painter.fillRect(QRectF(vx, 1, vw, h - 2), QColor(52, 152, 219, 65))
+        painter.setPen(QPen(QColor("#3498DB"), 1.2))
+        painter.drawRect(QRectF(vx, 1, vw, h - 2))
+
+        px = (self.canvas.playhead_ms / total_ms) * w
+        painter.setPen(QPen(QColor("#FF4757"), 2.2))
+        painter.drawLine(int(px), 0, int(px), h)
+
+
+class ModernTabCanvas(QWidget):
+    """Класичний 5-лінійний діатонічний нотний стан із підтримкою прозорості та підсвічування активних нот."""
+    seek_requested = pyqtSignal(float)
+    viewport_changed = pyqtSignal()
+    loop_changed = pyqtSignal()
+
+    MIN_DIATONIC = 14  # C2
+    MAX_DIATONIC = 49  # C7
+
+    TREBLE_LINES = {30, 32, 34, 36, 38}
+    BASS_LINES = {18, 20, 22, 24, 26}
+    MIDDLE_C_LINE = 28
+
+    def __init__(self, project):
+        super().__init__()
+        self.project = project
+        self.harp_type = "Richter Diatonic (10 holes)"
+        self.harp_key = "C"
+        self.color_mode = "track"
+        self.tab_display_mode = "holes"
+        self.highlighted_track: int | None = None
+        self.playhead_ms = 0.0
+
+        self.bar_label_prefix = "Такт"
+        self.empty_hint_text = "Натисніть «📂 Файл» (Ctrl+O) або перетягніть MIDI / KAR файл у вікно"
+
+        self.view_start_ms = 0.0
+        self.scroll_y = 0
+
+        self.loop_start_ms: float | None = None
+        self.loop_end_ms: float | None = None
+        self._selecting_loop = False
+        self._select_anchor_ms = 0.0
+
+        self.px_per_ms = 0.09
+        self.row_height = 22
+        self.tab_height_scale = 1.35
+        self.tab_font_family = "JetBrains Mono"
+        self.tab_font_size = 12
+        self.left_margin = 80
+
+        self.theme = {
+            "bg": QColor("#181A1F"),
+            "staff_line": QColor("#5A6275"),
+            "ledger_line": QColor("#252932"),
+            "bar_line": QColor("#4B5363"),
+            "bar_text": QColor("#9AA4B8"),
+            "blow": QColor("#2ECC71"),
+            "draw": QColor("#3498DB"),
+            "draw_bend": QColor("#9B59B6"),
+            "blow_bend": QColor("#E67E22"),
+            "slide": QColor("#1ABC9C"),
+            "out_of_range": QColor("#545B66"),
+            "text": QColor("#FFFFFF"),
+            "playhead": QColor("#FF4757")
+        }
+
+    def invalidate_cache(self):
+        self.update()
+
+    def set_highlighted_track(self, track_idx: int | None):
+        self.highlighted_track = track_idx
+        self.update()
+
+    def get_visible_duration_ms(self) -> float:
+        usable_w = max(100.0, float(self.width() - self.left_margin))
+        return usable_w / max(0.001, self.px_per_ms)
+
+    def get_total_content_height(self) -> int:
+        total_steps = self.MAX_DIATONIC - self.MIN_DIATONIC + 1
+        return max(580, total_steps * self.row_height + 90)
+
+    def set_view_start_ms(self, ms: float):
+        max_start = max(0.0, self.project.total_duration_ms + 500.0 - self.get_visible_duration_ms() * 0.5)
+        new_ms = max(0.0, min(ms, max_start))
+        if abs(new_ms - self.view_start_ms) > 0.1:
+            self.view_start_ms = new_ms
+            self.viewport_changed.emit()
+            self.update()
+
+    def set_scroll_y(self, y: int):
+        max_y = max(0, self.get_total_content_height() - self.height())
+        new_y = max(0, min(int(y), max_y))
+        if new_y != self.scroll_y:
+            self.scroll_y = new_y
+            self.update()
+
+    def clear_loop(self):
+        self.loop_start_ms = None
+        self.loop_end_ms = None
+        self.loop_changed.emit()
+        self.update()
+
+    def _x_to_ms(self, x: float) -> float:
+        max_ms = max(0.0, self.project.total_duration_ms)
+        raw = self.view_start_ms + (x - self.left_margin) / self.px_per_ms
+        return max(0.0, min(raw, max_ms))
+
+    def wheelEvent(self, event):
+        delta_y = event.angleDelta().y()
+        delta_x = event.angleDelta().x()
+        if event.modifiers() & Qt.KeyboardModifier.ShiftModifier or abs(delta_x) > abs(delta_y):
+            step_px = -(delta_x if delta_x != 0 else delta_y) * 0.6
+            self.set_view_start_ms(self.view_start_ms + step_px / self.px_per_ms)
+        else:
+            self.set_scroll_y(self.scroll_y - int(delta_y * 0.4))
+        self.viewport_changed.emit()
+        event.accept()
+
+    def mouseDoubleClickEvent(self, event):
+        header_h = max(26, int(self.row_height * 1.25))
+        if event.position().y() <= header_h:
+            self.clear_loop()
+            event.accept()
+
+    def mousePressEvent(self, event):
+        header_h = max(26, int(self.row_height * 1.25))
+        x = event.position().x()
+        y = event.position().y()
+        clicked_ms = self._x_to_ms(x)
+
+        if y <= header_h and x >= self.left_margin and self.project.total_duration_ms > 0:
+            if event.button() == Qt.MouseButton.LeftButton:
+                self._selecting_loop = True
+                self._select_anchor_ms = clicked_ms
+                self.loop_start_ms = clicked_ms
+                self.loop_end_ms = clicked_ms
+                self.playhead_ms = clicked_ms
+                self.seek_requested.emit(clicked_ms)
+                self.loop_changed.emit()
+                self.update()
+                return
+            elif event.button() == Qt.MouseButton.RightButton:
+                if self.loop_start_ms is not None and self.loop_end_ms is not None:
+                    if clicked_ms < self.loop_start_ms:
+                        self.loop_start_ms = clicked_ms
+                    elif clicked_ms > self.loop_end_ms:
+                        self.loop_end_ms = clicked_ms
+                    else:
+                        if abs(clicked_ms - self.loop_start_ms) < abs(clicked_ms - self.loop_end_ms):
+                            self.loop_start_ms = clicked_ms
+                        else:
+                            self.loop_end_ms = clicked_ms
+                    if self.loop_end_ms - self.loop_start_ms < 50.0:
+                        self.clear_loop()
+                    else:
+                        self.loop_changed.emit()
+                        self.update()
+                return
+
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.playhead_ms = clicked_ms
+            self.seek_requested.emit(clicked_ms)
+            self.update()
+
+    def mouseMoveEvent(self, event):
+        if self._selecting_loop and (event.buttons() & Qt.MouseButton.LeftButton):
+            curr_ms = self._x_to_ms(event.position().x())
+            self.loop_start_ms = min(self._select_anchor_ms, curr_ms)
+            self.loop_end_ms = max(self._select_anchor_ms, curr_ms)
+            self.loop_changed.emit()
+            self.update()
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton and self._selecting_loop:
+            self._selecting_loop = False
+            if self.loop_start_ms is not None and self.loop_end_ms is not None:
+                if self.loop_end_ms - self.loop_start_ms < 80.0:
+                    self.clear_loop()
+                else:
+                    self.playhead_ms = self.loop_start_ms
+                    self.seek_requested.emit(self.loop_start_ms)
+                    self.loop_changed.emit()
+                    self.update()
+
+    @staticmethod
+    def _make_px_font(family: str, px_size: int, bold: bool = False) -> QFont:
+        f = QFont(family)
+        if family in ("JetBrains Mono", "Monospace"):
+            f.setStyleHint(QFont.StyleHint.Monospace)
+        elif family == "Serif":
+            f.setStyleHint(QFont.StyleHint.Serif)
+        else:
+            f.setStyleHint(QFont.StyleHint.SansSerif)
+        f.setPixelSize(max(7, int(px_size)))
+        if bold:
+            f.setBold(True)
+        return f
+
+    @staticmethod
+    def _dim_out_of_range_color(base: QColor, is_printing: bool = False) -> QColor:
+        h, s, l, _ = base.getHslF()
+        if is_printing:
+            return QColor.fromHslF(max(0.0, h), s * 0.25, min(0.84, l * 0.5 + 0.42), 0.85)
+        return QColor.fromHslF(max(0.0, h), s * 0.30, max(0.24, l * 0.52), 0.72)
+
+    @staticmethod
+    def _dim_unselected_track_color(base: QColor) -> QColor:
+        h, s, l, _ = base.getHslF()
+        return QColor.fromHslF(max(0.0, h), s * 0.28, max(0.20, l * 0.45), 0.35)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+        w = float(self.width())
+        h = float(self.height())
+        header_h = max(26, int(self.row_height * 1.25))
+
+        start_ms = self.view_start_ms
+        end_ms = start_ms + self.get_visible_duration_ms() + 100.0
+
+        painter.save()
+        painter.translate(0.0, -float(self.scroll_y))
+        content_rect = QRectF(0.0, 0.0, w, float(self.get_total_content_height()))
+        self.render_viewport_slice(
+            painter,
+            start_ms=start_ms,
+            end_ms=end_ms,
+            target_rect=content_rect,
+            px_per_ms=self.px_per_ms,
+            row_height=self.row_height,
+            font_px=int(self.tab_font_size * 1.3),
+            is_printing=False
+        )
+        painter.restore()
+
+        has_loop = (
+            self.loop_start_ms is not None
+            and self.loop_end_ms is not None
+            and self.loop_end_ms > self.loop_start_ms
+        )
+        if has_loop:
+            lx1 = self.left_margin + (self.loop_start_ms - start_ms) * self.px_per_ms
+            lx2 = self.left_margin + (self.loop_end_ms - start_ms) * self.px_per_ms
+            vis_x1 = max(float(self.left_margin), lx1)
+            vis_x2 = min(w, lx2)
+            if vis_x2 > vis_x1:
+                painter.fillRect(
+                    QRectF(vis_x1, header_h, vis_x2 - vis_x1, h - header_h),
+                    QColor(46, 204, 113, 28)
+                )
+            if self.left_margin <= lx1 <= w:
+                painter.setPen(QPen(QColor("#2ECC71"), 1.6, Qt.PenStyle.DashLine))
+                painter.drawLine(int(lx1), header_h, int(lx1), int(h))
+            if self.left_margin <= lx2 <= w:
+                painter.setPen(QPen(QColor("#E67E22"), 1.6, Qt.PenStyle.DashLine))
+                painter.drawLine(int(lx2), header_h, int(lx2), int(h))
+
+        header_bg = QColor(self.theme["bg"])
+        header_bg.setAlpha(248)
+        painter.fillRect(0, 0, int(w), header_h, header_bg)
+
+        if has_loop:
+            lx1 = self.left_margin + (self.loop_start_ms - start_ms) * self.px_per_ms
+            lx2 = self.left_margin + (self.loop_end_ms - start_ms) * self.px_per_ms
+            vis_x1 = max(float(self.left_margin), lx1)
+            vis_x2 = min(w, lx2)
+            if vis_x2 > vis_x1:
+                painter.fillRect(
+                    QRectF(vis_x1, 1, vis_x2 - vis_x1, header_h - 2),
+                    QColor(46, 204, 113, 95)
+                )
+                painter.setPen(QPen(QColor("#2ECC71"), 1.8))
+                painter.drawRect(QRectF(vis_x1, 1, vis_x2 - vis_x1, header_h - 2))
+
+        painter.setPen(QPen(self.theme["bar_line"], 1.3))
+        painter.drawLine(0, header_h, int(w), header_h)
+
+        num, denom = self.project.time_sig
+        painter.setFont(self._make_px_font("Sans", max(11, int(self.row_height * 0.6)), bold=True))
+        painter.setPen(QPen(self.theme["text"]))
+        painter.drawText(
+            QRectF(8, 0, self.left_margin - 12, header_h),
+            Qt.AlignmentFlag.AlignCenter,
+            f"{self.bar_label_prefix} {num}/{denom}"
+        )
+
+        measures = self.project.measures
+        for idx, m in enumerate(measures):
+            next_ms = measures[idx + 1].ms if idx + 1 < len(measures) else (m.ms + 2000.0)
+            if next_ms < start_ms:
+                continue
+            if m.ms > end_ms:
+                break
+
+            bx = self.left_margin + (m.ms - start_ms) * self.px_per_ms
+            next_bx = self.left_margin + (next_ms - start_ms) * self.px_per_ms
+
+            if bx >= self.left_margin - 2:
+                painter.setPen(QPen(self.theme["bar_line"], 1.5))
+                painter.drawLine(int(bx), 2, int(bx), header_h - 2)
+
+                painter.setPen(QPen(self.theme["bar_text"]))
+                label = f"{m.bar_number}" + (f" ({m.numerator}/{m.denominator})" if m.is_signature_change and m.bar_number > 1 else "")
+                painter.drawText(int(bx + 5), int(header_h * 0.72), label)
+
+            beats = max(1, m.numerator)
+            bar_w = next_bx - bx
+            if bar_w / beats >= 12:
+                sub_pen = QPen(self.theme["bar_line"], 0.9)
+                for b in range(1, beats):
+                    sub_x = bx + (bar_w * b) / beats
+                    if sub_x < self.left_margin:
+                        continue
+                    tick_top = header_h - (10 if (beats % 2 == 0 and b == beats // 2) else 6)
+                    painter.setPen(sub_pen)
+                    painter.drawLine(int(sub_x), int(tick_top), int(sub_x), header_h - 2)
+
+        if not self.project.notes:
+            hint_rect = QRectF(self.left_margin, header_h, w - self.left_margin, h - header_h)
+            painter.setPen(QPen(QColor(255, 255, 255, 85)))
+            painter.setFont(self._make_px_font("Sans", 18, bold=False))
+            painter.drawText(hint_rect, Qt.AlignmentFlag.AlignCenter, self.empty_hint_text)
+
+        px = self.left_margin + (self.playhead_ms - start_ms) * self.px_per_ms
+        if self.left_margin - 2 <= px <= w + 2:
+            painter.setPen(QPen(self.theme["playhead"], 2.4))
+            painter.drawLine(int(px), 0, int(px), int(h))
+
+    def render_viewport_slice(
+        self,
+        painter: QPainter,
+        start_ms: float,
+        end_ms: float,
+        target_rect: QRectF,
+        px_per_ms: float,
+        row_height: float,
+        font_px: int,
+        is_printing: bool = False,
+        diatonic_bounds: tuple[int, int] | None = None
+    ):
+        bg_color = QColor("#FFFFFF") if is_printing else self.theme["bg"]
+        staff_color = QColor("#2C3E50") if is_printing else self.theme["staff_line"]
+        ledger_color = QColor("#EAECEF") if is_printing else self.theme["ledger_line"]
+        bar_color = QColor("#8395A7") if is_printing else self.theme["bar_line"]
+        bar_text_color = QColor("#2C3E50") if is_printing else self.theme["bar_text"]
+
+        painter.save()
+        painter.setClipRect(target_rect)
+        painter.fillRect(target_rect, bg_color)
+
+        origin_x = target_rect.x()
+        origin_y = target_rect.y()
+        left_pad = origin_x + self.left_margin
+        right_edge = target_rect.right()
+
+        min_d, max_d = diatonic_bounds if diatonic_bounds else (self.MIN_DIATONIC, self.MAX_DIATONIC)
+        top_offset = origin_y + (26 if is_printing else max(32, int(row_height * 1.4)))
+        prefer_flats = self.harp_key in HarmonicaMapper.FLAT_KEYS
+
+        for d_idx in range(min_d, max_d + 1):
+            y_center = (max_d - d_idx) * row_height + top_offset + row_height / 2
+
+            if d_idx in self.TREBLE_LINES or d_idx in self.BASS_LINES:
+                painter.setPen(QPen(staff_color, 1.5))
+                painter.drawLine(int(left_pad - 10), int(y_center), int(right_edge), int(y_center))
+            elif d_idx == self.MIDDLE_C_LINE:
+                pen = QPen(staff_color, 1.1, Qt.PenStyle.DashLine)
+                painter.setPen(pen)
+                painter.drawLine(int(left_pad - 10), int(y_center), int(right_edge), int(y_center))
+            else:
+                painter.setPen(QPen(ledger_color, 0.7))
+                painter.drawLine(int(left_pad), int(y_center), int(right_edge), int(y_center))
+
+        bar_font = self._make_px_font("Sans", 13 if is_printing else max(11, int(row_height * 0.55)), bold=True)
+        painter.setFont(bar_font)
+
+        beat_color = QColor(bar_color)
+        beat_color.setAlpha(95 if not is_printing else 110)
+        mid_beat_color = QColor(bar_color)
+        mid_beat_color.setAlpha(155 if not is_printing else 160)
+
+        measures = self.project.measures
+        for idx, m in enumerate(measures):
+            next_ms = measures[idx + 1].ms if idx + 1 < len(measures) else (m.ms + 2000.0)
+            if next_ms < start_ms - 10:
+                continue
+            if m.ms > end_ms:
+                break
+
+            bx = left_pad + (m.ms - start_ms) * px_per_ms
+            next_bx = left_pad + (next_ms - start_ms) * px_per_ms
+
+            if bx >= left_pad - 2 and bx <= right_edge:
+                painter.setPen(QPen(bar_color, 1.5 if m.is_signature_change else 1.1))
+                painter.drawLine(int(bx), int(origin_y), int(bx), int(target_rect.bottom()))
+
+                if is_printing:
+                    painter.setPen(QPen(bar_text_color))
+                    painter.drawText(int(bx + 5), int(origin_y + 18), f"{self.bar_label_prefix} {m.bar_number}")
+
+                if m.is_signature_change or abs(m.ms - start_ms) < 5.0:
+                    painter.setFont(self._make_px_font("Serif", 15 if is_printing else max(12, int(row_height * 0.85)), bold=True))
+                    y_sig = top_offset + 16
+                    painter.drawText(int(bx + 6), int(y_sig), f"{m.numerator}/{m.denominator}")
+                    painter.setFont(bar_font)
+
+            beats = max(1, m.numerator)
+            bar_width_px = next_bx - bx
+            if bar_width_px / beats >= 10.0:
+                for b in range(1, beats):
+                    sub_x = bx + (bar_width_px * b) / beats
+                    if sub_x < left_pad or sub_x > right_edge:
+                        continue
+                    is_half_bar = (beats % 2 == 0 and b == beats // 2)
+                    pen = QPen(
+                        mid_beat_color if is_half_bar else beat_color,
+                        0.9 if is_half_bar else 0.7,
+                        Qt.PenStyle.DashLine if is_half_bar else Qt.PenStyle.DotLine
+                    )
+                    painter.setPen(pen)
+                    painter.drawLine(int(sub_x), int(origin_y + 22), int(sub_x), int(target_rect.bottom()))
+
+        tab_font = self._make_px_font(self.tab_font_family, font_px, bold=True)
+        acc_font = self._make_px_font("Sans", max(10, int(font_px * 0.78)), bold=True)
+        fm = QFontMetrics(tab_font)
+        box_h = max(row_height * self.tab_height_scale, fm.height() + 5)
+
+        cur_ms = self.playhead_ms
+        items = []
+        for ev in self.project.notes:
+            if ev.track_idx not in self.project.visible_tracks:
+                continue
+            if ev.start_ms + ev.duration_ms < start_ms or ev.start_ms > end_ms:
+                continue
+            d_idx, accidental = HarmonicaMapper.get_staff_position(ev.note, prefer_flats=prefer_flats)
+            if not (min_d <= d_idx <= max_d):
+                continue
+
+            vis_start = max(ev.start_ms, start_ms)
+            vis_end = min(ev.start_ms + ev.duration_ms, end_ms)
+            x = left_pad + (vis_start - start_ms) * px_per_ms
+            y_center = (max_d - d_idx) * row_height + top_offset + row_height / 2
+            y = y_center - box_h / 2
+
+            tab_info = HarmonicaMapper.get_tab(
+                ev.note, self.harp_type, self.harp_key, self.tab_display_mode
+            )
+            label = tab_info["label"]
+            playable = tab_info["playable"]
+            min_label_w = fm.horizontalAdvance(label) + 9
+            dur_w = (vis_end - vis_start) * px_per_ms
+            raw_w = max(dur_w, min(min_label_w, 24.0))
+
+            is_hi = (self.highlighted_track is None or ev.track_idx == self.highlighted_track)
+            is_active = (
+                not is_printing
+                and is_hi
+                and ev.start_ms <= cur_ms <= (ev.start_ms + ev.duration_ms)
+            )
+
+            items.append([
+                ev, x, y, raw_w, min_label_w, label, playable,
+                tab_info["action"], accidental, is_hi, is_active, max(raw_w, min_label_w)
+            ])
+
+        for i in range(len(items)):
+            x, y, raw_w, _, _, _, _, _, _, is_active, _ = items[i][1:]
+            if is_active:
+                continue
+            badge_w = items[i][11]
+            for j in range(i + 1, len(items)):
+                nx, ny = items[j][1], items[j][2]
+                if abs(ny - y) < box_h * 0.7:
+                    if nx > x and nx - x < badge_w:
+                        badge_w = max(raw_w, nx - x - 1)
+                    if nx > x:
+                        break
+                if nx - x > badge_w + 30:
+                    break
+            items[i][11] = badge_w
+
+        if not is_printing:
+            items.sort(key=lambda it: (1 if it[10] else 0, 1 if it[9] else 0))
+
+        base_text_color = QColor("#111111") if is_printing else self.theme["text"]
+        painter.setFont(tab_font)
+
+        for ev, x, y, raw_w, min_label_w, label, playable, action, accidental, is_hi, is_active, badge_w in items:
+            if self.color_mode == "track":
+                base_color = QColor(self.project.track_colors.get(ev.track_idx, self.theme["blow"]))
+            else:
+                base_color = QColor(self.theme.get(action, self.theme["blow"]))
+
+            track_opacity = self.project.track_opacities.get(ev.track_idx, 1.0)
+
+            if not is_printing and not is_hi:
+                block_color = self._dim_unselected_track_color(base_color)
+                block_color.setAlphaF(block_color.alphaF() * track_opacity)
+                border_c = block_color.darker(130)
+                border_c.setAlphaF(block_color.alphaF())
+                border_pen = QPen(border_c, 0.8)
+            elif playable:
+                block_color = base_color.lighter(132) if is_active else QColor(base_color)
+                block_color.setAlphaF(track_opacity)
+                if is_active or (not is_printing and self.highlighted_track == ev.track_idx):
+                    b_col = QColor("#FFFFFF")
+                    b_col.setAlphaF(track_opacity)
+                    border_pen = QPen(b_col, 2.6 if is_active else 1.8)
+                else:
+                    b_col = block_color.darker(165)
+                    b_col.setAlphaF(track_opacity)
+                    border_pen = QPen(b_col, 1.2)
+            else:
+                block_color = self._dim_out_of_range_color(base_color, is_printing=is_printing)
+                if is_active:
+                    block_color = block_color.lighter(132)
+                block_color.setAlphaF(block_color.alphaF() * track_opacity)
+                if is_active:
+                    b_col = QColor("#FFFFFF")
+                    b_col.setAlphaF(track_opacity)
+                    border_pen = QPen(b_col, 2.4, Qt.PenStyle.DashLine)
+                else:
+                    b_col = block_color.darker(140)
+                    b_col.setAlphaF(block_color.alphaF())
+                    border_pen = QPen(b_col, 1.0, Qt.PenStyle.DashLine)
+
+            draw_w = max(raw_w, badge_w)
+            rect = QRectF(x, y, draw_w, box_h)
+            painter.setBrush(QBrush(block_color))
+            painter.setPen(border_pen)
+            painter.drawRoundedRect(rect, 3, 3)
+
+            if accidental and is_hi:
+                painter.setFont(acc_font)
+                acc_c = QColor("#111111") if is_printing else QColor(self.theme["bar_text"])
+                acc_c.setAlphaF(track_opacity)
+                painter.setPen(QPen(acc_c))
+                painter.drawText(int(x + 1), int(y - 2), accidental)
+                painter.setFont(tab_font)
+
+            painter.save()
+            painter.setClipRect(rect)
+            text_rect = QRectF(x + 3, y, draw_w - 4, box_h)
+            if not is_printing and playable and is_hi:
+                sh_c = QColor(0, 0, 0, int(170 * track_opacity))
+                painter.setPen(QPen(sh_c))
+                painter.drawText(text_rect.translated(1, 1), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, label)
+
+            txt_c = QColor(base_text_color)
+            txt_alpha = (0.43 if not is_hi else (1.0 if (playable or is_active) else 0.72)) * track_opacity
+            txt_c.setAlphaF(txt_alpha)
+            painter.setPen(QPen(txt_c))
+            painter.drawText(text_rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, label)
+            painter.restore()
+
+        painter.fillRect(QRectF(origin_x, origin_y, self.left_margin - 8, target_rect.height()), bg_color)
+        painter.setFont(self._make_px_font("Sans", 12 if is_printing else max(10, int(row_height * 0.52)), bold=True))
+        for d_idx in range(min_d, max_d + 1):
+            if d_idx % 7 == 0:
+                y_center = (max_d - d_idx) * row_height + top_offset + row_height / 2
+                octave = d_idx // 7
+                painter.setPen(QPen(bar_text_color))
+                painter.drawText(int(origin_x + 8), int(y_center + 4), f"C{octave}")
+
+        clef_px = 46 if is_printing else int(row_height * 4.2)
+        painter.setFont(self._make_px_font("Serif", clef_px))
+        painter.setPen(QPen(staff_color))
+        if min_d <= 32 <= max_d:
+            y_g4 = (max_d - 32) * row_height + top_offset + row_height / 2
+            painter.drawText(int(origin_x + 30), int(y_g4 + clef_px * 0.32), "𝄞")
+        if min_d <= 24 <= max_d:
+            y_f3 = (max_d - 24) * row_height + top_offset + row_height / 2
+            painter.drawText(int(origin_x + 32), int(y_f3 + clef_px * 0.28), "𝄢")
+
+        painter.restore()
+
+    def export_multipage_pdf(self, printer: QPrinter):
+        printer.setPageOrientation(QPageLayout.Orientation.Landscape)
+        printer.setPageSize(QPageSize(QPageSize.PageSizeId.A4))
+        printer.setPageMargins(QMarginsF(10, 10, 10, 10), QPageLayout.Unit.Millimeter)
+
+        painter = QPainter(printer)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+        virtual_w = 1600
+        virtual_h = 1050
+        painter.setWindow(0, 0, virtual_w, virtual_h)
+
+        visible_notes = [n for n in self.project.notes if n.track_idx in self.project.visible_tracks]
+        if not visible_notes or not self.project.measures:
+            painter.end()
+            return
+
+        prefer_flats = self.harp_key in HarmonicaMapper.FLAT_KEYS
+        d_indices = [HarmonicaMapper.get_staff_position(n.note, prefer_flats)[0] for n in visible_notes]
+        min_d = max(self.MIN_DIATONIC, min(d_indices) - 2)
+        max_d = min(self.MAX_DIATONIC, max(d_indices) + 2)
+        if max_d - min_d < 12:
+            mid = (min_d + max_d) // 2
+            min_d = max(self.MIN_DIATONIC, mid - 6)
+            max_d = min(self.MAX_DIATONIC, mid + 6)
+
+        last_note_ms = max(n.start_ms + n.duration_ms for n in visible_notes)
+        active_measures = [m for m in self.project.measures if m.ms <= last_note_ms + 500.0]
+        if not active_measures:
+            active_measures = self.project.measures
+
+        bars_per_page = 4
+        total_bars = len(active_measures)
+        num_pages = math.ceil(total_bars / bars_per_page)
+
+        usable_w = virtual_w - self.left_margin - 20
+        content_top = 44
+        content_h = virtual_h - content_top - 10
+        diatonic_span = max(1, (max_d - min_d + 1))
+        pdf_row_h = min(32.0, (content_h - 32) / diatonic_span)
+
+        for page_idx in range(num_pages):
+            if page_idx > 0:
+                printer.newPage()
+
+            start_bar_i = page_idx * bars_per_page
+            end_bar_i = min(total_bars, (page_idx + 1) * bars_per_page)
+
+            start_ms = active_measures[start_bar_i].ms
+            if end_bar_i < len(self.project.measures):
+                end_ms = self.project.measures[end_bar_i].ms
+            else:
+                end_ms = last_note_ms + 400.0
+
+            slice_duration = max(500.0, end_ms - start_ms)
+            pdf_px_per_ms = usable_w / slice_duration
+
+            painter.setFont(self._make_px_font("Sans", 18, bold=True))
+            painter.setPen(QPen(QColor("#1E272E")))
+            first_bar_num = active_measures[start_bar_i].bar_number
+            last_bar_num = active_measures[end_bar_i - 1].bar_number
+            painter.drawText(
+                QRectF(0, 0, virtual_w, 34),
+                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                f"{self.harp_type}  |  Key: {self.harp_key}  |  {self.bar_label_prefix} {first_bar_num}–{last_bar_num}"
+            )
+            painter.drawText(
+                QRectF(0, 0, virtual_w, 34),
+                Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+                f"HarmoTab  |  {page_idx + 1} / {num_pages}"
+            )
+
+            content_rect = QRectF(0, content_top, virtual_w, content_h)
+            self.render_viewport_slice(
+                painter,
+                start_ms=start_ms,
+                end_ms=end_ms,
+                target_rect=content_rect,
+                px_per_ms=pdf_px_per_ms,
+                row_height=pdf_row_h,
+                font_px=15,
+                is_printing=True,
+                diatonic_bounds=(min_d, max_d)
+            )
+            painter.setPen(QPen(QColor("#2C3E50"), 1.5))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRect(content_rect)
+
+        painter.end()
