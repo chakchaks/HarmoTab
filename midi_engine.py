@@ -666,6 +666,11 @@ class MidiProject:
         bar = self.measure_at_ms(ms)
         return (bar.numerator, bar.denominator) if bar else self.time_sig
 
+    def count_in_at_ms(self, ms: float) -> tuple[int, float]:
+        """Full bar at the destination meter and tempo, in unscaled song time."""
+        num, den = self.signature_at_ms(ms)
+        return num, self.tempo_map.tempo_at_ms(ms) * 4 / (den * 1000)
+
     def transpose_tracks(self, semitones: int, target_tracks: set[int] | None = None, record_history: bool = True):
         if semitones == 0:
             return
@@ -744,6 +749,7 @@ class ReliableAudioEngine:
         self._last_advance_ms: float | None = None
         self._paused_notes: list[NoteEvent] = []
         self._click_timer: threading.Timer | None = None
+        self._click_note = 0
         self._notes_ref = None
         self._notes_len = -1
 
@@ -1061,8 +1067,13 @@ class ReliableAudioEngine:
                     self._send_note_off(9, note)
 
         with self._lock:
-            if self._stop_flag or self._playing or self._click_timer is not None:
+            if self._stop_flag or self._playing:
                 return
+            if self._click_timer is not None:
+                # A short subdivision can arrive before the 60 ms release timer.
+                self._click_timer.cancel()
+                self._send_note_off(9, self._click_note)
+            self._click_note = note
             self._send_note_on(9, note, 110 if strong else 80)
             timer = threading.Timer(0.06, finish)
             self._click_timer = timer
@@ -1251,7 +1262,8 @@ class ReliableAudioEngine:
             return
         strong = i == 0
         note = 76 if strong else 77
-        if (9, note) not in self._voices:
+        voice = self._voices.get((9, note))
+        if voice is None or voice.owners.keys() == {-1}:
             click = NoteEvent(-1, 9, note, 105 if strong else 75, cur_ms, 55.0)
             self._start_voice_locked(click, cur_ms)
 

@@ -1,6 +1,7 @@
 import os
 import sys
 import json
+from time import perf_counter
 from PyQt6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QSplitter,
     QPushButton, QFileDialog, QComboBox, QLabel, QScrollBar, QColorDialog,
@@ -38,7 +39,7 @@ BUILTIN_TRANSLATIONS = {
         "btn_play_tip": "Старт / Пауза (Пробіл)",
         "btn_stop_tip": "Стоп",
         "btn_loop_tip": "Повторювати відтворення (усього треку або виділеного фрагмента на лінійці тактів)",
-        "btn_count_in_tip": "Відрахувати 1 такт перед стартом відтворення",
+        "btn_count_in_tip": "Відрахувати один такт у темпі й розмірі точки старту",
         "btn_metronome_tip": "Метроном (відбиває долі такту)",
         "lbl_speed": "Темп: {val}%",
         "slider_speed_tip": "Швидкість відтворення музики (подвійний клік — скинути на 100%)",
@@ -152,7 +153,7 @@ BUILTIN_TRANSLATIONS = {
         "btn_play_tip": "Play / Pause (Space)",
         "btn_stop_tip": "Stop",
         "btn_loop_tip": "Loop playback (entire track or selected ruler region)",
-        "btn_count_in_tip": "Count in 1 bar before playback",
+        "btn_count_in_tip": "Count in one bar using the tempo and meter at the start position",
         "btn_metronome_tip": "Metronome (clicks on beats)",
         "lbl_speed": "Speed: {val}%",
         "slider_speed_tip": "Playback speed (double-click to reset to 100%)",
@@ -559,10 +560,15 @@ class HarmoTabApp(QMainWindow):
         self.scroll_mode = "smooth"
         self._smooth_anchor_ratio = 0.35
         self.audio_latency_ms = 0
+        self._shown_timing = None
 
         self._count_in_active = False
         self._count_in_remaining = 0
+        self._count_in_beats = 0
+        self._count_in_beat_ms = 0.0
+        self._count_in_deadline = 0.0
         self._count_in_timer = QTimer()
+        self._count_in_timer.setSingleShot(True)
         self._count_in_timer.setTimerType(Qt.TimerType.PreciseTimer)
         self._count_in_timer.timeout.connect(self._on_count_in_tick)
 
@@ -714,14 +720,19 @@ class HarmoTabApp(QMainWindow):
         self.act_exit.triggered.connect(self.close)
         self.file_menu.addAction(self.act_exit)
 
-    def _refresh_meta_label(self):
-        if self.project.notes:
-            num, denom = self.project.time_sig
+    def _refresh_meta_label(self, *, timing_only=False):
+        if self.project.notes or self.project.lyrics:
+            ms = self.canvas.playhead_ms
+            num, denom = self.project.signature_at_ms(ms)
+            bpm = round(self.project.tempo_map.bpm_at_ms(ms), 1)
+            if timing_only and self._shown_timing == (num, denom, bpm):
+                return
+            self._shown_timing = (num, denom, bpm)
             key_display = self.project.song_key
             if self.project.song_key_is_estimated and key_display != "—":
                 key_display += self.tr_text("key_auto_suffix")
             self.lbl_meta.setText(
-                self.tr_text("lbl_meta").format(num=num, denom=denom, bpm=self.project.bpm, key=key_display)
+                self.tr_text("lbl_meta").format(num=num, denom=denom, bpm=bpm, key=key_display)
             )
         else:
             self.lbl_meta.setText(self.tr_text("lbl_meta_empty"))
@@ -1830,20 +1841,30 @@ class HarmoTabApp(QMainWindow):
         self.ui_timer.start()
         self.btn_play.setText("⏸")
 
+    def _schedule_count_in(self):
+        # Schedule against the clock so rounding each interval cannot accumulate.
+        wait_ms = (self._count_in_deadline - perf_counter()) * 1000
+        self._count_in_timer.start(max(1, round(wait_ms)))
+
+    def _cancel_count_in(self):
+        self._count_in_active = False
+        self._count_in_timer.stop()
+        self.btn_count_in.setText("123")
+        self.btn_play.setText("▶")
+
     def _on_count_in_tick(self):
         if not self._count_in_active:
             self._count_in_timer.stop()
             return
         if self._count_in_remaining > 0:
-            total_beats = max(1, self.project.time_sig[0])
-            is_first_beat = (self._count_in_remaining == total_beats)
+            is_first_beat = self._count_in_remaining == self._count_in_beats
             self.engine.play_metronome_click(strong=is_first_beat)
             self.btn_count_in.setText(str(self._count_in_remaining))
             self._count_in_remaining -= 1
+            self._count_in_deadline += self._count_in_beat_ms / (1000 * self.engine.speed)
+            self._schedule_count_in()
         else:
-            self._count_in_active = False
-            self._count_in_timer.stop()
-            self.btn_count_in.setText("123")
+            self._cancel_count_in()
             self._start_engine_immediately()
 
     def toggle_play(self):
@@ -1851,10 +1872,7 @@ class HarmoTabApp(QMainWindow):
             return
 
         if self._count_in_active:
-            self._count_in_active = False
-            self._count_in_timer.stop()
-            self.btn_count_in.setText("123")
-            self.btn_play.setText("▶")
+            self._cancel_count_in()
             return
 
         if not self.engine.is_playing():
@@ -1864,18 +1882,17 @@ class HarmoTabApp(QMainWindow):
                 and self.canvas.loop_end_ms is not None
                 and not (self.canvas.loop_start_ms <= self.engine.get_current_ms() < self.canvas.loop_end_ms)
             ):
-                self.canvas.playhead_ms = self.canvas.loop_start_ms
-                self.engine.seek(self.canvas.loop_start_ms)
+                self._seek_to(self.canvas.loop_start_ms)
                 self.canvas.update()
 
             if self.btn_count_in.isChecked():
-                beats = max(1, self.project.time_sig[0])
-                beat_ms = int((60000.0 / max(20.0, self.project.bpm)) / max(0.25, self.engine.speed))
+                position = self.engine.get_current_ms()
+                self._count_in_beats, self._count_in_beat_ms = self.project.count_in_at_ms(position)
                 self._count_in_active = True
-                self._count_in_remaining = beats
+                self._count_in_remaining = self._count_in_beats
+                self._count_in_deadline = perf_counter()
                 self.btn_play.setText("⏸")
                 self._on_count_in_tick()
-                self._count_in_timer.start(beat_ms)
             else:
                 self._start_engine_immediately()
         else:
@@ -1884,32 +1901,34 @@ class HarmoTabApp(QMainWindow):
             self.btn_play.setText("▶")
 
     def stop_playback(self):
-        self._count_in_active = False
-        self._count_in_timer.stop()
-        self.btn_count_in.setText("123")
+        self._cancel_count_in()
         if self.engine.is_playing():
             self.engine.pause()
         self.ui_timer.stop()
-        self.btn_play.setText("▶")
         self.rewind_to_start()
+
+    def _seek_to(self, ms: float):
+        if self._count_in_active:
+            self._cancel_count_in()
+        self.engine.seek(ms)
+        self.canvas.playhead_ms = ms
+        self.karaoke_bar.set_time_ms(ms)
+        self._refresh_meta_label()
 
     def rewind_to_start(self):
         start_target = 0.0
         if self.canvas.loop_start_ms is not None and self.canvas.loop_end_ms is not None:
             start_target = self.canvas.loop_start_ms
 
-        self.engine.seek(start_target)
-        self.canvas.playhead_ms = start_target
+        self._seek_to(start_target)
         self._smooth_anchor_ratio = 0.35
         vis_ms = self.canvas.get_visible_duration_ms()
         self.canvas.set_view_start_ms(max(0.0, start_target - vis_ms * 0.1))
-        self.karaoke_bar.set_time_ms(start_target)
         self._sync_scrollbars()
         self.canvas.update()
 
     def on_canvas_seek(self, target_ms: float):
-        self.engine.seek(target_ms)
-        self.karaoke_bar.set_time_ms(target_ms)
+        self._seek_to(target_ms)
         vis_ms = max(1.0, self.canvas.get_visible_duration_ms())
         rel_pos = (target_ms - self.canvas.view_start_ms) / vis_ms
         if 0.05 <= rel_pos <= 0.85:
@@ -1919,9 +1938,7 @@ class HarmoTabApp(QMainWindow):
         self.minimap.update()
 
     def on_minimap_seek(self, target_ms: float):
-        self.canvas.playhead_ms = target_ms
-        self.engine.seek(target_ms)
-        self.karaoke_bar.set_time_ms(target_ms)
+        self._seek_to(target_ms)
         self._smooth_anchor_ratio = 0.35
         vis_ms = self.canvas.get_visible_duration_ms()
         self.canvas.set_view_start_ms(max(0.0, target_ms - vis_ms * 0.35))
@@ -1931,7 +1948,13 @@ class HarmoTabApp(QMainWindow):
     def on_speed_changed(self, val: int):
         speed = val / 100.0
         self.lbl_speed.setText(self.tr_text("lbl_speed").format(val=val))
+        old_speed = self.engine.speed
         self.engine.set_speed(speed)
+        if self._count_in_active:
+            now = perf_counter()
+            remaining = max(0.0, self._count_in_deadline - now)
+            self._count_in_deadline = now + remaining * old_speed / self.engine.speed
+            self._schedule_count_in()
 
     def on_tick(self):
         if self.engine.output_id == "none" and self.midi_out_combo.currentData() != "none":
@@ -1946,9 +1969,7 @@ class HarmoTabApp(QMainWindow):
         )
         if has_loop and raw_ms >= self.canvas.loop_end_ms:
             loop_start = self.canvas.loop_start_ms
-            self.engine.seek(loop_start)
-            self.canvas.playhead_ms = loop_start
-            self.karaoke_bar.set_time_ms(loop_start)
+            self._seek_to(loop_start)
             vis_ms = self.canvas.get_visible_duration_ms()
             if loop_start < self.canvas.view_start_ms or loop_start > self.canvas.view_start_ms + vis_ms * 0.85:
                 self.canvas.set_view_start_ms(max(0.0, loop_start - vis_ms * 0.1))
@@ -1962,10 +1983,8 @@ class HarmoTabApp(QMainWindow):
             end_ms = max(end_ms, self.project.lyrics[-1].ms + latency)
         if raw_ms >= end_ms + 400:
             if self.btn_loop.isChecked():
-                self.engine.seek(0.0)
-                self.canvas.playhead_ms = 0.0
+                self._seek_to(0.0)
                 self.canvas.set_view_start_ms(0.0)
-                self.karaoke_bar.set_time_ms(0.0)
                 self._sync_scrollbars()
                 self.canvas.update()
             else:
@@ -1977,6 +1996,7 @@ class HarmoTabApp(QMainWindow):
 
         self.canvas.playhead_ms = current_ms
         self.karaoke_bar.set_time_ms(current_ms)
+        self._refresh_meta_label(timing_only=True)
         vis_ms = self.canvas.get_visible_duration_ms()
 
         if self.scroll_mode == "smooth":

@@ -158,3 +158,8 @@ class MetronomeTests(unittest.TestCase):
             clock.return_value += 0.5
             self.advance(e.get_current_ms())
         self.assertEqual([t for t, *_ in self.clicks], [0, 250, 500])
+
+    def test_fast_pulses_can_retrigger_the_metronomes_own_voice(self):
+        self.player(meter(6, 32), mido.MetaMessage("set_tempo", tempo=320_000))
+        self.advance(0, 40, 80, 120, 160, 200, 240)
+        self.assertEqual([note for _, _, note, _ in self.clicks], [76, 77, 77, 77, 77, 77, 76])
