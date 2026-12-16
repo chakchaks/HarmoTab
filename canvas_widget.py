@@ -1,10 +1,72 @@
 import math
 import bisect
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
 from PyQt6.QtWidgets import QWidget
 from PyQt6.QtGui import QPainter, QColor, QPen, QFont, QBrush, QFontMetrics, QPageLayout, QPageSize, QPainterPath
 from PyQt6.QtCore import Qt, QRectF, pyqtSignal, QMarginsF, QCoreApplication
 from PyQt6.QtPrintSupport import QPrinter
 from harmonica_models import HarmonicaMapper
+
+if TYPE_CHECKING:
+    from midi_engine import NoteEvent
+
+
+@dataclass(slots=True)
+class _Tab:
+    event: "NoteEvent"
+    box: QRectF
+    label_box: QRectF
+    label: str
+    action: str
+    accidental: str
+    playable: bool
+    highlighted: bool
+    active: bool
+    path: QPainterPath | None
+
+    def avoid(self, front: "_Tab"):
+        """Only the part of the foreground tab over the text can hide it."""
+        area = self.label_box
+        left, right = area.left() + 3, area.right() - 3
+        if right <= left or front.box.right() <= left or front.box.left() >= right:
+            return
+        bounds = front.box
+        if front.path is not None:
+            bounds = front.path.boundingRect()
+            if not bounds.intersects(area):
+                return
+            # A bend at the far end must not displace a label at the attack.
+            strip = QPainterPath()
+            strip.addRect(QRectF(left, bounds.top(), right - left, bounds.height()))
+            bounds = front.path.intersected(strip).boundingRect()
+        if bounds.top() <= area.top() < bounds.bottom() < area.bottom():
+            area.setTop(bounds.bottom())
+        elif area.top() < bounds.top() < area.bottom() <= bounds.bottom():
+            area.setBottom(bounds.top())
+
+
+def _layout_tabs(items: list[_Tab], printing: bool) -> list[_Tab]:
+    # Active or selected tabs stay in front. Within each layer, upper notes
+    # cover lower neighbours regardless of the order of tracks in the MIDI.
+    def layer(tab):
+        return tab.active, printing or tab.highlighted, -tab.box.top()
+
+    # Input is time-ordered. Retain only tabs whose fill or label can still overlap.
+    nearby = []
+    for tab in items:
+        x = tab.box.left()
+        nearby = [other for other in nearby if other.box.right() > x or other.label_box.right() > x]
+        for other in nearby:
+            if other.box.top() == tab.box.top() and other.box.left() < x:
+                if other.box.right() < other.label_box.right() and other.label_box.right() > x:
+                    other.label_box.setRight(max(other.box.right(), x - 2))
+            elif layer(other) > layer(tab):
+                tab.avoid(other)
+            else:
+                other.avoid(tab)
+        nearby.append(tab)
+    return sorted(items, key=layer)
 
 
 class KaraokeBarWidget(QWidget):
@@ -725,31 +787,22 @@ class ModernTabCanvas(QWidget):
                 and ev.start_ms <= cur_ms < (ev.start_ms + ev.duration_ms)
             )
 
-            items.append([
-                ev, x, y, raw_w, min_label_w, label, playable,
-                action, accidental, is_hi, is_active, min_label_w
-            ])
-
-        for i in range(len(items)):
-            x, y, raw_w, _, _, _, _, _, _, is_active, _ = items[i][1:]
-            text_clip_w = items[i][11]
-            for j in range(i + 1, len(items)):
-                nx, ny = items[j][1], items[j][2]
-                if abs(ny - y) < box_h * 0.7:
-                    if nx > x and (nx - x) < text_clip_w:
-                        text_clip_w = max(raw_w, nx - x - 2)
-                    if nx > x:
-                        break
-                if nx - x > text_clip_w + 30:
-                    break
-            items[i][11] = text_clip_w
-
-        if not is_printing:
-            items.sort(key=lambda it: (1 if it[10] else 0, 1 if it[9] else 0))
+            path = None
+            if ev.bend_points:
+                path = self._build_bent_note_path(
+                    ev, start_ms, end_ms, left_pad, px_per_ms, y_center, box_h, row_height
+                )
+                # A continued note can already be bent at the left edge.
+                y = path.elementAt(0).y
+            items.append(_Tab(ev, QRectF(x, y, raw_w, box_h), QRectF(x, y, min_label_w, box_h),
+                              label, action, accidental, playable, is_hi, is_active, path))
 
         painter.setFont(tab_font)
 
-        for ev, x, y, raw_w, min_label_w, label, playable, action, accidental, is_hi, is_active, badge_w in items:
+        for tab in _layout_tabs(items, is_printing):
+            ev, label, action, accidental = tab.event, tab.label, tab.action, tab.accidental
+            playable, is_hi, is_active = tab.playable, tab.highlighted, tab.active
+            x, y, raw_w, _ = tab.box.getRect()
             if self.color_mode == "track":
                 base_color = QColor(self.project.track_colors.get(ev.track_idx, self.theme["blow"]))
             else:
@@ -790,17 +843,13 @@ class ModernTabCanvas(QWidget):
 
             painter.setBrush(QBrush(block_color))
             painter.setPen(border_pen)
-            if getattr(ev, "bend_points", None):
-                y_center = y + box_h / 2.0
-                bend_path = self._build_bent_note_path(
-                    ev, start_ms, end_ms, left_pad, px_per_ms, y_center, box_h, row_height
-                )
-                painter.drawPath(bend_path)
+            if tab.path is not None:
+                painter.drawPath(tab.path)
             elif is_printing:
-                painter.drawRect(QRectF(x, y, raw_w, box_h))
+                painter.drawRect(tab.box)
             else:
-                rect = QRectF(x, y, raw_w, box_h)
-                painter.drawRoundedRect(rect, 2.5 if raw_w >= 8.0 else 1.0, 2.5 if raw_w >= 8.0 else 1.0)
+                radius = 2.5 if raw_w >= 8.0 else 1.0
+                painter.drawRoundedRect(tab.box, radius, radius)
 
             if accidental and is_hi:
                 painter.setFont(acc_font)
@@ -810,10 +859,17 @@ class ModernTabCanvas(QWidget):
                 painter.drawText(int(x + 1), int(y - 2), accidental)
                 painter.setFont(tab_font)
 
-            label_w = max(raw_w, badge_w)
+            label_h = tab.label_box.height()
+            shrink_label = label_h < box_h and label_h < fm.height() + 3
+            if shrink_label:
+                # Shrink only this label when the exposed strip cannot fit the selected font.
+                size = int(tab_font.pixelSize() * (label_h - 3) / fm.height())
+                painter.setFont(self._make_px_font(self.tab_font_family, size, bold=True))
+
+            label_w = max(raw_w, tab.label_box.width())
             clip_rect = QRectF(x, y, label_w, box_h)
             text_x = x + (3.0 if raw_w >= 10.0 else 1.5)
-            text_rect = QRectF(text_x, y, max(2.0, label_w - (text_x - x)), box_h)
+            text_rect = QRectF(text_x, tab.label_box.top(), max(2.0, label_w - (text_x - x)), label_h)
 
             is_light_canvas = is_printing or (self.theme["bg"].lightnessF() > 0.55)
             txt_alpha = (0.43 if not is_hi else (1.0 if (playable or is_active) else 0.78)) * track_opacity
@@ -854,6 +910,8 @@ class ModernTabCanvas(QWidget):
                 painter.setPen(QPen(inside_color))
                 painter.drawText(text_rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, label)
                 painter.restore()
+            if shrink_label:
+                painter.setFont(tab_font)
 
         painter.fillRect(QRectF(origin_x, origin_y, self.left_margin - 8, target_rect.height()), bg_color)
         painter.setFont(self._make_px_font("Sans", 12 if is_printing else max(10, int(row_height * 0.52)), bold=True))

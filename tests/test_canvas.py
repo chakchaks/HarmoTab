@@ -10,7 +10,7 @@ from PyQt6.QtGui import QImage, QPainter
 from PyQt6.QtWidgets import QApplication
 
 from canvas_widget import ModernTabCanvas
-from midi_engine import MidiProject
+from midi_engine import MidiProject, NoteEvent, PitchBendPoint
 
 
 class TabPainter(QPainter):
@@ -18,10 +18,12 @@ class TabPainter(QPainter):
         super().__init__(image)
         self.labels = []
         self.bends = []
+        self.font_heights = {}
 
     def drawText(self, pos, alignment, text):
         if isinstance(pos, QRectF):
             self.labels.append((text, QRectF(pos)))
+            self.font_heights[text, pos.x()] = self.fontMetrics().height()
         super().drawText(pos, alignment, text)
 
     def drawPath(self, path):
@@ -67,3 +69,44 @@ class CanvasTests(unittest.TestCase):
                             self.assertAlmostEqual(bounds.width(), 220)
                             self.assertGreater(bounds.height(), 30 * 1.65)
                             self.assertEqual(color, self.canvas.theme["draw_slide"])
+
+    def test_only_covered_label_moves_into_the_exposed_strip(self):
+        for printing, row, font in ((False, 30, 18), (False, 22, 28), (True, 32, 15)):
+            for cursor in (1900, 2300):
+                self.canvas.playhead_ms = cursor
+                with self.subTest(printing=printing, cursor=cursor, row=row):
+                    painter = self.render(printing, row, font=font, start=2000)
+                    lower, single = sorted((r for s, r in painter.labels if s == "-<1"), key=QRectF.x)
+                    upper = next(r for s, r in painter.labels if s == "-<2")
+                    self.assertAlmostEqual(single.center().y() - upper.center().y(), row)
+                    self.assertAlmostEqual(lower.center().y(), upper.bottom() + row / 2)
+                    self.assertLessEqual(painter.font_heights["-<1", lower.x()], row - 2)
+
+    def test_overlap_after_text_and_hidden_track_leave_label_centered(self):
+        p = self.canvas.project
+        p.notes = [NoteEvent(0, 0, 63, 90, 0, 800), NoteEvent(1, 1, 66, 90, 150, 600)]
+        p.notes[0].prefer_flat = True  # Eb4 and F#4 are on adjacent staff rows.
+        p.visible_tracks = {0, 1}
+
+        def label_y(scale):
+            return next(r.center().y() for s, r in self.render(scale=scale).labels if s == "-<1")
+
+        clear_y = label_y(0.35)
+        self.assertGreater(label_y(0.12), clear_y)
+        p.visible_tracks.remove(1)
+        self.assertEqual(label_y(0.12), clear_y)
+
+    def test_bent_neighbour_only_affects_the_part_over_the_label(self):
+        p = self.canvas.project
+        self.canvas.tab_display_mode = "notes"
+        low = NoteEvent(0, 0, 60, 90, 0, 1000)
+        high = NoteEvent(0, 0, 64, 90, 0, 1000)
+        p.notes = [low, high]
+        high.bend_points = [PitchBendPoint(500, -2, -8192)]
+        for printing in (False, True):
+            with self.subTest(printing=printing):
+                normal = dict(self.render(printing).labels)
+                continued = dict(self.render(printing, start=600).labels)
+                self.assertAlmostEqual(normal["C4"].height(), 49.5)
+                self.assertAlmostEqual(continued["E4"].top() - normal["E4"].top(), 0.58 * 30 * 2)
+                self.assertAlmostEqual(continued["C4"].top(), continued["E4"].bottom())
