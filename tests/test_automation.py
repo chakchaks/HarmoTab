@@ -51,3 +51,73 @@ class EventTests(unittest.TestCase):
         self.assertEqual(p.track_routes, {1: (5,)})
         self.assertEqual([e.ms for e in p.channel_events], [0, 1000, 1000])
         self.assertEqual(p.file_settings(5, p.notes[1].controls_before), (0, 0))
+
+
+class PlaybackTests(unittest.TestCase):
+    def start(self, p):
+        from unittest.mock import Mock, patch
+        from midi_engine import ReliableAudioEngine
+
+        with patch.object(ReliableAudioEngine, "_init_backend"), patch("midi_engine.threading.Thread"):
+            self.e = ReliableAudioEngine(p)
+        self.sent = []
+        self.e._outport = Mock()
+        self.e._outport.send.side_effect = self.sent.append
+        self.e.play()
+
+    def tick(self, ms):
+        with self.e._lock:
+            self.e._advance_locked(ms)
+
+    def commands(self):
+        return [m.bytes() for m in self.sent if m.type in ("note_on", "program_change")
+                or (m.type == "control_change" and m.control == 7)]
+
+    def test_late_poll_preserves_interleaved_commands(self):
+        self.start(song(program(1), volume(90), note(72, 10), program(3), note(60),
+                        volume(22, 5), program(9, 5), note(64), note(72, 100, velocity=0),
+                        note(60, velocity=0), note(64, velocity=0)))
+        self.tick(25)
+        self.tick(25)
+        self.assertEqual(self.commands(), [
+            [0xC5, 1], [0xB5, 7, 90], [0x95, 72, 80], [0xC5, 3], [0x95, 60, 80],
+            [0xB5, 7, 22], [0xC5, 9], [0x95, 64, 80]])
+
+    def test_seek_and_loop_do_not_replay_skipped_notes(self):
+        self.start(song(note(60), program(7, 100), volume(30), note(62, 100), program(8, 100),
+                        note(65), program(12), note(66), note(65, 100, velocity=0)))
+        for target, expected in [
+            (300, [[0xC5, 8], [0xB5, 7, 30], [0x95, 65, 80], [0xC5, 12], [0x95, 66, 80]]),
+            (0, [[0xC5, 0], [0xB5, 7, 100], [0x95, 60, 80]]),
+            (250, [[0xC5, 7], [0xB5, 7, 30]]),
+        ]:
+            self.sent.clear()
+            self.e.seek(target)
+            self.tick(target)
+            self.assertEqual(self.commands(), expected)
+
+    def test_silent_attack_can_fade_in_and_drum_program_is_protected(self):
+        self.start(song(volume(0, ch=9), note(38, ch=9), program(11, 50, ch=9),
+                        volume(75, 50, ch=9), note(38, 500, ch=9, velocity=0)))
+        self.tick(0)
+        self.tick(100)
+        self.assertEqual(self.commands(), [[0xB9, 7, 0], [0x99, 38, 80], [0xB9, 7, 75]])
+
+    def test_paused_seek_and_new_device_apply_current_values(self):
+        from unittest.mock import Mock, patch
+
+        self.start(song(note(60), program(45, 100), volume(30), note(60, 400, velocity=0)))
+        self.e.pause()
+        self.sent.clear()
+        self.e.seek(200)
+        self.assertEqual(self.commands(), [])
+        self.e.play()
+        self.tick(201)
+        self.assertEqual(self.commands(), [[0xC5, 45], [0xB5, 7, 30]])
+        new_port = Mock()
+        new_port.send.side_effect = self.sent.append
+        self.sent.clear()
+        with patch("midi_engine.mido.get_output_names", return_value=["new"]), \
+             patch("midi_engine.mido.open_output", return_value=new_port):
+            self.assertTrue(self.e.set_output_device("port:new"))
+        self.assertEqual(self.commands(), [[0xC5, 45], [0xB5, 7, 30]])

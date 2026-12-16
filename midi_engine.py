@@ -227,6 +227,8 @@ class MidiProject:
         self._control_history: dict[tuple[int, str], list[tuple[int, int]]] = {}
         self.channel_programs: dict[int, int] = {}
         self.channel_volumes: dict[int, int] = {}
+        self.manual_programs: set[int] = set()
+        self.manual_volumes: set[int] = set()
         self._default_volumes: dict[int, int] = {}
         self.original_programs: dict[int, int] = {}
         self.original_volumes: dict[int, int] = {}
@@ -459,6 +461,13 @@ class MidiProject:
         history.append((len(self.channel_events), event.value))
         self.channel_events.append(event)
 
+    def control_position(self, ms: float) -> int:
+        """Commands in effect just before the first attack at the seek target."""
+        note_idx = bisect.bisect_left(self.notes, ms, key=lambda n: n.start_ms)
+        if note_idx < len(self.notes) and self.notes[note_idx].start_ms == ms:
+            return self.notes[note_idx].controls_before
+        return bisect.bisect_right(self.channel_events, ms, key=lambda e: e.ms)
+
     def file_settings(self, channel: int, count: int) -> tuple[int, int]:
         """File state after exactly count commands, including partial ticks."""
         def latest(kind: str, default: int) -> int:
@@ -627,9 +636,7 @@ class MidiProject:
         self._orig_key_pc = self._key_pc
         self._orig_key_is_minor = self._key_is_minor
 
-        opening = bisect.bisect_right(self.channel_events, 0, key=lambda event: event.ms)
-        if self.notes:
-            opening = min(opening, self.notes[0].controls_before)
+        opening = self.control_position(0)
         for ch, velocities in channel_velocities.items():
             # Retain D1's velocity estimate only for channels without any CC7.
             self._default_volumes[ch] = (100 if (ch, "volume") in self._control_history
@@ -766,6 +773,7 @@ class ReliableAudioEngine:
         self.output_label = "Auto"
         self._note_starts: list[float] = []
         self._next_note: int | None = None
+        self._next_control = project.control_position(0)
         self._seek_ms = 0.0
         self._last_beat_idx = -1
         self._paused_notes: list[NoteEvent] = []
@@ -878,6 +886,32 @@ class ReliableAudioEngine:
             self._close_port()
             self.output_id = "none"
             self.output_label = "(No MIDI Output)"
+
+    def _restore_channel_locked(self, ch: int):
+        p = self.project
+        program, volume = p.file_settings(ch, self._next_control)
+        if ch not in p.manual_programs:
+            p.channel_programs[ch] = program
+        if ch not in p.manual_volumes:
+            p.channel_volumes[ch] = volume
+
+    def _consume_controls_locked(self, ms: float, limit: int):
+        p = self.project
+        while self._next_control < limit:
+            event = p.channel_events[self._next_control]
+            if event.ms > ms:
+                break
+            self._next_control += 1
+            ch = event.channel
+            if ch not in p.channel_programs:
+                continue
+            if event.kind == "program" and ch not in p.manual_programs:
+                p.channel_programs[ch] = event.value
+                if self.override_program is None:
+                    self._send_program(ch, event.value)
+            elif event.kind == "volume" and ch not in p.manual_volumes:
+                p.channel_volumes[ch] = event.value
+                self._send_cc_volume(ch, event.value)
 
     def _apply_channel_locked(self, ch: int):
         program = self.override_program
@@ -1017,6 +1051,7 @@ class ReliableAudioEngine:
         with self._lock:
             for ch in self.project.track_routes[track_idx]:
                 if ch != 9:
+                    self.project.manual_programs.add(ch)
                     self.project.channel_programs[ch] = program
                     if self.override_program is None:
                         self._send_program(ch, program)
@@ -1025,14 +1060,16 @@ class ReliableAudioEngine:
         volume = max(0, min(127, int(volume_127)))
         with self._lock:
             for ch in self.project.track_routes[track_idx]:
+                self.project.manual_volumes.add(ch)
                 self.project.channel_volumes[ch] = volume
                 self._send_cc_volume(ch, volume)
 
     def reset_track_settings(self, track_idx: int):
         with self._lock:
             for ch in self.project.track_routes[track_idx]:
-                self.project.channel_programs[ch] = self.project.original_programs[ch]
-                self.project.channel_volumes[ch] = self.project.original_volumes[ch]
+                self.project.manual_programs.discard(ch)
+                self.project.manual_volumes.discard(ch)
+                self._restore_channel_locked(ch)
                 self._apply_channel_locked(ch)
 
     def set_override_program(self, program: int | None):
@@ -1083,6 +1120,11 @@ class ReliableAudioEngine:
             self._paused_notes.clear()
             self._next_note = None
             self._seek_ms = self._base_ms = max(0.0, ms)
+            self._next_control = self.project.control_position(self._seek_ms)
+            for ch in self.project.channel_programs:
+                self._restore_channel_locked(ch)
+            if self._playing:
+                self._apply_all_tracks_locked()
             self._start_perf = time.perf_counter()
             if self._notes_ref is not self.project.notes:
                 self._notes_ref = None
@@ -1204,9 +1246,7 @@ class ReliableAudioEngine:
             self._last_beat_idx = -1
         self._release_voices_locked(now=cur_ms)
         for ev in self._paused_notes:
-            if (ev.start_ms + ev.duration_ms > cur_ms
-                    and ev.track_idx in self.project.audible_tracks
-                    and self.project.channel_volumes.get(ev.channel, 100) > 0):
+            if ev.start_ms + ev.duration_ms > cur_ms and ev.track_idx in self.project.audible_tracks:
                 self._start_voice_locked(ev, cur_ms, resuming=True)
         self._paused_notes.clear()
 
@@ -1215,14 +1255,12 @@ class ReliableAudioEngine:
             if ev.start_ms > cur_ms:
                 break
             self._next_note += 1
-            if ev.track_idx not in self.project.audible_tracks:
-                continue
+            self._consume_controls_locked(cur_ms, ev.controls_before)
+            if ev.track_idx in self.project.audible_tracks:
+                # CC7 can rise from zero while this note is held.
+                self._start_voice_locked(ev, cur_ms)
 
-            vol_127 = self.project.channel_volumes.get(ev.channel, 100)
-            if vol_127 <= 0:
-                continue
-
-            self._start_voice_locked(ev, cur_ms)
+        self._consume_controls_locked(cur_ms, len(self.project.channel_events))
 
         if self.metronome_enabled and self.project.bpm > 0:
             beat_ms = 60000.0 / self.project.bpm
