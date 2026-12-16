@@ -498,6 +498,7 @@ class MidiProject:
         abs_events = []
         track_names: dict[int, str] = {}
         routes: dict[int, list[int]] = {}
+        first_attack: dict[tuple[int, int], int] = {}
         channel_velocities: dict[int, list[int]] = {}
         raw_file_key: str | None = None
 
@@ -602,6 +603,7 @@ class MidiProject:
                 channels = routes.setdefault(t_idx, [])
                 if msg.channel not in channels:
                     channels.append(msg.channel)
+                    first_attack[t_idx, msg.channel] = len(self.channel_events)
                 channel_velocities.setdefault(msg.channel, []).append(msg.velocity)
                 init_raw = channel_pitch_raw.get(msg.channel, 0)
                 init_semi = (init_raw / 8192.0) * channel_bend_range.get(msg.channel, 2.0)
@@ -653,7 +655,8 @@ class MidiProject:
             channels = tuple(routes[t_idx])
             self.track_routes[t_idx] = channels
             ch = next((c for c in channels if c != 9), 9)
-            prog = self.channel_programs[ch]
+            # Other tracks can already have sounded at tick zero.
+            prog, _ = self.file_settings(ch, first_attack[t_idx, ch])
             default_name = "Drums (Ch 10)" if ch == 9 else GM_INSTRUMENTS[prog].split(": ", 1)[-1]
             if split_by_channel:
                 default_name = f"Ch {ch + 1}: {default_name}"

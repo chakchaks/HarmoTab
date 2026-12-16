@@ -176,3 +176,41 @@ class PlaybackTests(unittest.TestCase):
         self.assertFalse(window.project.manual_volumes)
         dialog.close()
         window.close()
+
+    def test_audit_file_round_trip(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+
+        mid = mido.MidiFile(type=1, ticks_per_beat=500, charset="utf8")
+        mid.add_track().extend([
+            note(60), note(60, 400, velocity=0), program(45, 100), volume(30),
+            program(70, 100), volume(95), note(62, 100),
+            mido.MetaMessage("lyrics", text="Кінець", time=800),
+            mido.MetaMessage("end_of_track", time=500),
+        ])
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "audit.kar"
+            mid.save(path)
+            p = MidiProject.from_file(path)
+        self.assertEqual((p.lyrics[-1].ms, p.lyrics[-1].text), (1500, "Кінець"))
+        self.assertEqual((p.notes[-1].duration_ms, p.total_duration_ms), (1300, 2000))
+        self.start(p)
+        for ms, settings in [(0, (0, 100)), (499, (0, 100)), (500, (45, 30)), (600, (70, 95))]:
+            self.tick(ms)
+            self.assertEqual(self.e.channel_settings(5)[:2], settings)
+        self.tick(700)
+        self.tick(1500)
+        self.assertEqual(self.sent[-1].type, "note_on")
+        self.tick(2000)
+        self.assertEqual(self.sent[-1].bytes(), [0x85, 62, 0])
+
+    def test_independent_type_one_tracks_keep_initial_instrument_names(self):
+        from midi_engine import GM_INSTRUMENTS
+
+        mid = mido.MidiFile(type=1)
+        for ch, prog in ((0, 2), (1, 46)):
+            mid.add_track().extend([program(prog, ch=ch), note(60, ch=ch),
+                                    note(60, 480, ch=ch, velocity=0)])
+        p = MidiProject()
+        p._parse_midi(mid)
+        self.assertEqual(p.tracks_info[1], GM_INSTRUMENTS[46].split(": ", 1)[-1])
