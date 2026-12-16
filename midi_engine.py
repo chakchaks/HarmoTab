@@ -302,14 +302,17 @@ class MidiProject:
         ]
 
     def _estimate_key_from_notes(self) -> tuple[str, int, bool]:
+        # A late signature cannot determine the key of the preceding music.
+        end = self.key_changes[0][0] if self.key_changes else float("inf")
         weights = [0.0] * 12
         for ev in self.notes:
-            if ev.channel == 9:
-                continue
-            weights[ev.note % 12] += max(20.0, ev.duration_ms)
+            if ev.start_ms >= end:
+                break
+            if ev.channel != 9:
+                weights[ev.note % 12] += min(ev.duration_ms, end - ev.start_ms)
 
-        if sum(weights) <= 0.0:
-            return "C", 0, False
+        if not any(weights):
+            return "—", 0, False
 
         best_score = -1e18
         best_pc = 0
@@ -332,16 +335,15 @@ class MidiProject:
         label = f"{root}m" if best_minor else root
         return label, best_pc, best_minor
 
+    def key_info_at_ms(self, ms: float) -> tuple[str, bool]:
+        """Return the active key and whether it comes from the opening estimate."""
+        i = bisect.bisect_right(self.key_changes, ms, key=itemgetter(0))
+        if i:
+            return self.key_changes[i - 1][1], False
+        return self.song_key, self.song_key_is_estimated
+
     def _get_active_key_at_ms(self, ms: float) -> str:
-        if not self.key_changes:
-            return self.song_key
-        active = self.song_key
-        for k_ms, k_name in self.key_changes:
-            if k_ms <= ms + 5.0:
-                active = k_name
-            else:
-                break
-        return active
+        return self.key_info_at_ms(ms)[0]
 
     def _assign_contextual_accidentals(self):
         """Призначає стандартну індивідуальну альтерацію (бемоль або дієз) для кожної хроматичної ноти."""
@@ -355,65 +357,27 @@ class MidiProject:
             pc = ev.note % 12
             ev.prefer_flat = default_flat_by_pc.get(pc, None)
 
-    def _compute_staff_spelling_and_key(self, raw_file_key: str | None):
-        """Визначає реальну тональність і оптимальну альтерацію (бемолі чи дієзи) за нотами твору."""
-        if not self.notes:
-            self.prefer_flats_by_notes = None
-            return
-
-        est_label, est_pc, est_minor = self._estimate_key_from_notes()
-
-        weights = [0.0] * 12
-        for ev in self.notes:
-            if ev.channel == 9:
-                continue
-            weights[ev.note % 12] += max(20.0, ev.duration_ms)
-
-        sharp_pairs = ((0, 1), (2, 3), (5, 6), (7, 8), (9, 10))
-        flat_pairs = ((1, 2), (3, 4), (6, 7), (8, 9), (10, 11))
-
-        sharp_collisions = sum(min(weights[a], weights[b]) for a, b in sharp_pairs)
-        flat_collisions = sum(min(weights[a], weights[b]) for a, b in flat_pairs)
-
-        black_weight = weights[1] + weights[3] + weights[6] + weights[8] + weights[10]
-        total_weight = max(1.0, sum(weights))
-        black_ratio = black_weight / total_weight
-
-        if raw_file_key and raw_file_key in self.KEY_TO_PC_MODE:
-            if raw_file_key == "C" and est_label != "C" and black_ratio > 0.14:
-                self.song_key = est_label
-                self._key_pc = est_pc
-                self._key_is_minor = est_minor
-                self.song_key_is_estimated = True
-            else:
-                self.song_key = raw_file_key
-                self._key_pc, self._key_is_minor = self.KEY_TO_PC_MODE[raw_file_key]
-                self.song_key_is_estimated = False
+    def _compute_staff_spelling_and_key(self):
+        if self.key_changes and self.key_changes[0][0] == 0:
+            self.song_key = self.key_changes[0][1]
+            self._key_pc, self._key_is_minor = self.KEY_TO_PC_MODE[self.song_key]
+            self.song_key_is_estimated = False
         else:
-            self.song_key = est_label
-            self._key_pc = est_pc
-            self._key_is_minor = est_minor
-            self.song_key_is_estimated = True
+            self.song_key, self._key_pc, self._key_is_minor = self._estimate_key_from_notes()
+            self.song_key_is_estimated = self.song_key != "—"
 
         flat_keys = {
             "F", "Bb", "Eb", "Ab", "Db", "Gb", "Cb",
             "Dm", "Gm", "Cm", "Fm", "Bbm", "Ebm", "Abm"
         }
-        key_prefers_flats = self.song_key in flat_keys
-
-        if abs(sharp_collisions - flat_collisions) > total_weight * 0.03:
-            self.prefer_flats_by_notes = (sharp_collisions > flat_collisions)
-        else:
-            self.prefer_flats_by_notes = key_prefers_flats
-
+        self.prefer_flats_by_notes = self.song_key in flat_keys if self.song_key != "—" else None
         self._assign_contextual_accidentals()
 
     def _shift_song_key(self, semitones: int):
-        if self.song_key == "—":
-            return
-        self._key_pc = (self._key_pc + semitones) % 12
-        root = self.PC_NAMES_SHARP[self._key_pc]
-        self.song_key = f"{root}m" if self._key_is_minor else root
+        if self.song_key != "—":
+            self._key_pc = (self._key_pc + semitones) % 12
+            root = self.PC_NAMES_SHARP[self._key_pc]
+            self.song_key = f"{root}m" if self._key_is_minor else root
         if self.key_changes:
             shifted_changes = []
             for k_ms, k_name in self.key_changes:
@@ -494,17 +458,12 @@ class MidiProject:
         routes: dict[int, list[int]] = {}
         first_attack: dict[tuple[int, int], int] = {}
         channel_velocities: dict[int, list[int]] = {}
-        raw_file_key: str | None = None
 
         for raw_t_idx, track in enumerate(mid.tracks):
             abs_tick = 0
             for msg in track:
                 abs_tick += msg.time
-                if msg.type == "key_signature":
-                    ks_val = getattr(msg, "key", None)
-                    if ks_val and raw_file_key is None:
-                        raw_file_key = ks_val
-                elif msg.type == "track_name" and msg.name.strip() and not split_by_channel:
+                if msg.type == "track_name" and msg.name.strip() and not split_by_channel:
                     t_raw = msg.name.strip()
                     if all(ord(c) <= 255 for c in t_raw) and any(ord(c) >= 128 for c in t_raw):
                         try:
@@ -549,7 +508,11 @@ class MidiProject:
             elif msg.type == "key_signature":
                 ks_val = getattr(msg, "key", None)
                 if ks_val and ks_val in self.KEY_TO_PC_MODE:
-                    self.key_changes.append((current_ms, ks_val))
+                    # abs_events is stable in track and message order.
+                    if self.key_changes and self.key_changes[-1][0] == current_ms:
+                        self.key_changes[-1] = (current_ms, ks_val)
+                    else:
+                        self.key_changes.append((current_ms, ks_val))
             elif msg.type == "control_change":
                 ch = msg.channel
                 if msg.control == 7:
@@ -621,7 +584,7 @@ class MidiProject:
         last_release = max((n.start_ms + n.duration_ms for n in self.notes), default=0.0)
         self.total_duration_ms = max(current_ms, last_release)
 
-        self._compute_staff_spelling_and_key(raw_file_key)
+        self._compute_staff_spelling_and_key()
 
         self._orig_key_changes = self.key_changes.copy()
         self._orig_song_key = self.song_key
@@ -710,7 +673,7 @@ class MidiProject:
         self.song_key = self._orig_song_key
         self._key_pc = self._orig_key_pc
         self._key_is_minor = self._orig_key_is_minor
-        self._compute_staff_spelling_and_key(None if self.song_key_is_estimated else self._orig_song_key)
+        self._compute_staff_spelling_and_key()
         self.transpose_history.clear()
 
 
