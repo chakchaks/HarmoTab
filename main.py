@@ -48,7 +48,7 @@ BUILTIN_TRANSLATIONS = {
         "scroll_page": "Посторінкова",
         "scroll_off": "Вимкнена",
         "lbl_harp": "Гармоніка:",
-        "key_tip": "Ключ губної гармоніки",
+        "key_tip": "Тональність за нотою +1. На Melody Maker і Natural Minor звірте перший видих із таблицею виробника.",
         "lbl_midi_out": "MIDI Out:",
         "midi_out_tip": "Пристрій виводу звуку (FluidSynth або системний/віртуальний MIDI порт)",
         "btn_tools": "🛠 Інструменти",
@@ -162,7 +162,7 @@ BUILTIN_TRANSLATIONS = {
         "scroll_page": "Page",
         "scroll_off": "Off",
         "lbl_harp": "Harmonica:",
-        "key_tip": "Harmonica key",
+        "key_tip": "Key by the +1 note. For Melody Maker and Natural Minor, check the first blow on the maker's chart.",
         "lbl_midi_out": "MIDI Out:",
         "midi_out_tip": "MIDI output device (built-in FluidSynth or OS/virtual MIDI port)",
         "btn_tools": "🛠 Tools",
@@ -1120,7 +1120,10 @@ class HarmoTabApp(QMainWindow):
 
         self.key_combo = QComboBox()
         self.key_combo.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.key_combo.addItems(list(HarmonicaMapper.KEY_SHIFTS.keys()))
+        for index, (key, shift) in enumerate(HarmonicaMapper.KEY_SHIFTS.items()):
+            self.key_combo.addItem(key)
+            note = HarmonicaMapper.midi_to_note_name(60 + shift, key in HarmonicaMapper.FLAT_KEYS)
+            self.key_combo.setItemData(index, f"+1 = {note}", Qt.ItemDataRole.ToolTipRole)
         self.key_combo.currentTextChanged.connect(self.on_key_changed)
         tb_view.addWidget(self.key_combo)
 

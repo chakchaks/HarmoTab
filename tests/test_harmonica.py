@@ -61,3 +61,49 @@ class DiatonicTests(unittest.TestCase):
         for mode, expected in (("holes", "[Bb5]"), ("notes", "Bb5")):
             self.assertEqual(H.get_tab(82, model, "C", mode, prefer_flats=True),
                              {"label": expected, "action": "out_of_range", "playable": False})
+
+
+class LayoutMatrixTests(unittest.TestCase):
+    def test_range_actions_and_unique_fingerings_across_keys(self):
+        full = set(range(37))
+        ranges = {f"{name} (10 holes)": full for name in
+                  ("Richter Diatonic", "Paddy Richter", "Country Tuned", "Melody Maker", "Natural Minor")}
+        ranges["Harmonic Minor (10 holes)"] = full - {22}
+        for size, start in ((12, 0), (14, -5), (16, -12)):
+            ranges[f"Chromatic ({size} holes, Solo)"] = range(start, 39)
+        ranges["Tremolo (24 holes, Solo)"] = {n for n in full if n % 12 in (0, 2, 4, 5, 7, 9, 11)}
+
+        self.assertEqual(set(H.HARP_TYPES), set(ranges))
+        roots = dict(zip("C Db D Eb E F F# G Ab A Bb B".split(), range(60, 72), strict=True))
+        roots.update({"Low C": 48, "Low D": 50, "Low F": 53})
+        self.assertEqual(set(H.KEY_SHIFTS), set(roots))
+        for model, offsets in ranges.items():
+            for key, root in roots.items():
+                with self.subTest(model=model, key=key):
+                    seen = {}
+                    for pitch in range(128):
+                        tab = H.get_tab(pitch, model, key)
+                        notes = H.get_tab(pitch, model, key, "notes")
+                        name = H.midi_to_note_name(pitch, key in H.FLAT_KEYS)
+                        self.assertEqual(notes, dict(tab, label=name))
+                        offset = pitch - root
+                        if offset not in offsets:
+                            self.assertEqual(tab, {"label": f"[{name}]", "action": "out_of_range", "playable": False})
+                            continue
+
+                        label = tab["label"]
+                        self.assertTrue(tab["playable"], pitch)
+                        self.assertNotIn(label, seen, f"MIDI {seen.get(label)} and {pitch}")
+                        seen[label] = pitch
+                        action = {"+": "blow", "-": "draw"}[label[0]]
+                        if "<" in label:
+                            action = "slide"
+                        elif label.endswith(("'", "*")):
+                            action += "_bend"
+                        self.assertEqual(tab["action"], action)
+                        self.assertEqual(tab, H.get_tab(60 + offset, model, "C"))
+
+    def test_unknown_model_or_key_does_not_suggest_a_richter_c_fingering(self):
+        for model, key in (("Unknown", "C"), ("Richter Diatonic (10 holes)", "Unknown")):
+            self.assertEqual(H.get_tab(60, model, key),
+                             {"label": "[C4]", "action": "out_of_range", "playable": False})
