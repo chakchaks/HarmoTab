@@ -6,12 +6,12 @@ import threading
 import bisect
 from collections.abc import Iterable
 from dataclasses import dataclass
-from operator import itemgetter
+from operator import attrgetter, itemgetter
 from typing import Literal
 
 import mido
 
-from midi_timing import TempoMap
+from midi_timing import MeasureEvent, TempoMap, build_measures
 
 if sys.platform == "win32":
     base_dir = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
@@ -165,15 +165,6 @@ class NoteEvent:
         self.duration_ms = duration_ms
         self.prefer_flat: bool | None = None
         self.bend_points: list[PitchBendPoint] = []
-
-
-class MeasureEvent:
-    def __init__(self, bar_number: int, ms: float, numerator: int, denominator: int, is_signature_change: bool = False):
-        self.bar_number = bar_number
-        self.ms = ms
-        self.numerator = numerator
-        self.denominator = denominator
-        self.is_signature_change = is_signature_change
 
 
 class LyricEvent:
@@ -542,7 +533,7 @@ class MidiProject:
         active_notes: dict[tuple[int, int, int], list[NoteEvent]] = {}
         raw_lyric_items: list[tuple[float, str, bool]] = []
 
-        sig_points = [(0, 4, 4)]
+        signatures = {0: (4, 4)}
 
         track_end_ms = [0.0] * len(mid.tracks)
         for tick, source, msg in abs_events:
@@ -552,9 +543,9 @@ class MidiProject:
             if msg.type == "program_change":
                 self._append_control(ChannelEvent(current_ms, msg.channel, "program", msg.program))
             elif msg.type == "time_signature":
-                sig_points.append((tick, msg.numerator, msg.denominator))
-                if tick == 0 or len(sig_points) == 2:
-                    self.time_sig = (msg.numerator, msg.denominator)
+                if msg.numerator <= 0 or msg.denominator <= 0:
+                    raise ValueError("Invalid MIDI time signature")
+                signatures[tick] = (msg.numerator, msg.denominator)
             elif msg.type == "key_signature":
                 ks_val = getattr(msg, "key", None)
                 if ks_val and ks_val in self.KEY_TO_PC_MODE:
@@ -662,30 +653,18 @@ class MidiProject:
             self.visible_tracks.add(t_idx)
             self.audible_tracks.add(t_idx)
 
-        max_tick = max(last_tick + tpb * 8, tpb * 16)
-        self._build_measures(tpb, max_tick, sig_points)
+        self.time_sig = signatures[0]
+        self.measures = build_measures(self.tempo_map, signatures, last_tick, self.total_duration_ms)
 
-    def _build_measures(self, tpb: int, max_tick: int, sig_points):
-        sig_idx = 0
-        cur_num, cur_den = sig_points[0][1], sig_points[0][2]
-        cur_tick = 0
-        bar_num = 1
+    def measure_at_ms(self, ms: float) -> MeasureEvent | None:
+        if not self.measures:
+            return None
+        i = bisect.bisect_right(self.measures, max(0, ms), key=attrgetter("ms"))
+        return self.measures[i - 1]
 
-        while cur_tick <= max_tick:
-            is_change = False
-            while sig_idx + 1 < len(sig_points) and sig_points[sig_idx + 1][0] <= cur_tick:
-                sig_idx += 1
-                cur_num, cur_den = sig_points[sig_idx][1], sig_points[sig_idx][2]
-                is_change = True
-
-            bar_ms = self.tempo_map.tick_to_ms(cur_tick)
-            self.measures.append(MeasureEvent(bar_num, bar_ms, cur_num, cur_den, is_change or bar_num == 1))
-            if bar_ms > self.total_duration_ms + 4000.0 and bar_num > 4:
-                break
-
-            ticks_per_bar = int(round(tpb * cur_num * (4.0 / cur_den)))
-            cur_tick += max(1, ticks_per_bar)
-            bar_num += 1
+    def signature_at_ms(self, ms: float) -> tuple[int, int]:
+        bar = self.measure_at_ms(ms)
+        return (bar.numerator, bar.denominator) if bar else self.time_sig
 
     def transpose_tracks(self, semitones: int, target_tracks: set[int] | None = None, record_history: bool = True):
         if semitones == 0:

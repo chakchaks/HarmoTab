@@ -2,6 +2,7 @@
 
 from bisect import bisect_right
 from collections.abc import Iterable
+from dataclasses import dataclass
 
 
 class TempoMap:
@@ -41,3 +42,60 @@ class TempoMap:
 
     def bpm_at_ms(self, ms: float) -> float:
         return 60_000_000 / self.tempo_at_ms(ms)
+
+
+@dataclass(slots=True)
+class MeasureEvent:
+    bar_number: int
+    ms: float
+    numerator: int
+    denominator: int
+    is_signature_change: bool = False
+    tick: float = 0
+    beat_ms: tuple[float, ...] = ()
+    end_ms: float = 0.0
+
+    def __post_init__(self):
+        # Manually created measures without a MIDI map use the default tempo.
+        if not self.beat_ms:
+            step_ms = 500 * 4 / self.denominator
+            self.beat_ms = tuple(self.ms + i * step_ms for i in range(self.numerator))
+            self.end_ms = self.ms + self.numerator * step_ms
+
+
+def build_measures(tempo: TempoMap, signatures: dict[int, tuple[int, int]],
+                   last_tick: int, duration_ms: float) -> list[MeasureEvent]:
+    """A new meter starts a bar immediately. Its denominator defines one pulse."""
+    changes = []
+    for tick, meter in sorted(signatures.items()):
+        if not changes or changes[-1][1] != meter:
+            changes.append((tick, meter))
+
+    # Keep the existing drawing margin, including space for a short final note.
+    limit = max(last_tick + tempo.ppq * 8, tempo.ppq * 16, tempo.ms_to_tick(duration_ms))
+    bars = []
+    pulse_count = 0
+    for i, (start, (num, den)) in enumerate(changes):
+        stop = changes[i + 1][0] if i + 1 < len(changes) else None
+        # MIDI denominators are powers of two. Keep fractional ticks for odd PPQ.
+        step = tempo.ppq * 4 / den
+        # Reject pathological expansions before allocating millions of pulses.
+        segment_end = stop if stop is not None else limit
+        if pulse_count + (segment_end - start) / step > 1_000_000:
+            raise ValueError("MIDI beat grid too large")
+        tick = start
+        while tick <= limit and (stop is None or tick < stop):
+            end = tick + num * step
+            if stop is not None:
+                end = min(end, stop)
+            if end <= tick:
+                raise ValueError("MIDI measure below tick precision")
+            beats = tuple(tempo.tick_to_ms(tick + b * step)
+                          for b in range(num) if tick + b * step < end)
+            pulse_count += len(beats)
+            bars.append(MeasureEvent(len(bars) + 1, beats[0], num, den, tick == start,
+                                     tick, beats, tempo.tick_to_ms(end)))
+            if beats[0] > duration_ms + 4000.0 and len(bars) > 4:
+                return bars
+            tick = end
+    return bars

@@ -49,3 +49,47 @@ class TempoTests(unittest.TestCase):
         values = [500_001 + i % 47 for i in range(20_000)]
         tempo = TempoMap(960, enumerate(values))
         self.assertEqual(tempo.tick_to_ms(len(values)), sum(values) / 960_000)
+
+
+def meter(numerator, denominator=4, time=0):
+    return mido.MetaMessage("time_signature", numerator=numerator, denominator=denominator, time=time)
+
+
+class MeterTests(unittest.TestCase):
+    def test_mid_bar_change_truncates_instead_of_stretching(self):
+        p = song(meter(3, time=720))
+        self.assertEqual(p.time_sig, (4, 4))
+        self.assertEqual(p.signature_at_ms(749.99), (4, 4))
+        self.assertEqual(p.signature_at_ms(750), (3, 4))
+        self.assertEqual(p.measures[0].beat_ms, (0, 500))
+        self.assertEqual(p.measures[0].end_ms, 750)
+        self.assertEqual(p.measures[1].beat_ms, (750, 1250, 1750))
+        self.assertEqual(p.measures[2].ms, 2250)
+
+    def test_boundary_and_repeated_signatures(self):
+        p = song(meter(4, time=240), meter(3, time=1680), meter(3, time=120))
+        self.assertEqual([(m.bar_number, m.ms, m.is_signature_change) for m in p.measures[:3]],
+                         [(1, 0, True), (2, 2000, True), (3, 3500, False)])
+
+    def test_six_eighths_and_same_tick_replacement(self):
+        p = song(meter(3), meter(6, 8), meter(2, time=720), meter(6, 8))
+        self.assertEqual(p.time_sig, (6, 8))
+        self.assertEqual(p.measures[0].beat_ms, (0, 250, 500, 750, 1000, 1250))
+        self.assertEqual(p.measures[1].ms, 1500)
+
+    def test_fractional_ticks_do_not_accumulate_rounding(self):
+        p = song(meter(3, 8), mido.MetaMessage("end_of_track", time=15150), ppq=101)
+        self.assertEqual(p.measures[1].tick, 151.5)
+        self.assertEqual(p.measures[100].tick, 15150)
+        self.assertEqual(p.measures[100].ms, 75_000)
+        self.assertEqual(p.measures[100].beat_ms, (75_000, 75_250, 75_500))
+
+    def test_tempo_change_inside_a_beat(self):
+        p = song(mido.MetaMessage("set_tempo", tempo=1_000_000, time=240))
+        self.assertEqual(p.measures[0].beat_ms, (0, 750, 1750, 2750))
+        self.assertEqual(p.measures[0].end_ms, 3750)
+
+    def test_invalid_or_unbounded_meters(self):
+        for event in (meter(0), meter(1, 2**30)):
+            with self.subTest(event=event), self.assertRaises(ValueError):
+                song(event)

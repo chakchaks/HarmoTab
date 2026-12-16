@@ -510,7 +510,7 @@ class ModernTabCanvas(QWidget):
         painter.setPen(QPen(self.theme["bar_line"], 1.3))
         painter.drawLine(0, header_h, int(w), header_h)
 
-        num, denom = self.project.time_sig
+        num, denom = self.project.signature_at_ms(cur_playhead_ms)
         painter.setFont(self._make_px_font("Sans", max(11, int(self.row_height * 0.6)), bold=True))
         hdr_txt_color = QColor("#1E272E") if self.theme["bg"].lightnessF() > 0.55 else self.theme["text"]
         painter.setPen(QPen(hdr_txt_color))
@@ -520,16 +520,13 @@ class ModernTabCanvas(QWidget):
             f"{self.bar_label_prefix} {num}/{denom}"
         )
 
-        measures = self.project.measures
-        for idx, m in enumerate(measures):
-            next_ms = measures[idx + 1].ms if idx + 1 < len(measures) else (m.ms + 2000.0)
-            if next_ms < start_ms:
+        for m in self.project.measures:
+            if m.end_ms < start_ms:
                 continue
             if m.ms > end_ms:
                 break
 
             bx = self.left_margin + (m.ms - start_ms) * self.px_per_ms
-            next_bx = self.left_margin + (next_ms - start_ms) * self.px_per_ms
             bx_px = int(round(bx))
 
             if bx >= self.left_margin - 2:
@@ -541,11 +538,10 @@ class ModernTabCanvas(QWidget):
                 painter.drawText(bx_px + 5, int(header_h * 0.72), label)
 
             beats = max(1, m.numerator)
-            bar_w = next_bx - bx
-            if bar_w / beats >= 12:
+            if (m.end_ms - m.ms) * self.px_per_ms >= 12 * len(m.beat_ms):
                 sub_pen = QPen(self.theme["bar_line"], 0.9)
-                for b in range(1, beats):
-                    sub_x = bx + (bar_w * b) / beats
+                for b, beat_ms in enumerate(m.beat_ms[1:], 1):
+                    sub_x = self.left_margin + (beat_ms - start_ms) * self.px_per_ms
                     if sub_x < self.left_margin:
                         continue
                     tick_top = header_h - (10 if (beats % 2 == 0 and b == beats // 2) else 6)
@@ -623,16 +619,13 @@ class ModernTabCanvas(QWidget):
         mid_beat_color = QColor(bar_color)
         mid_beat_color.setAlpha(155 if not is_printing else 160)
 
-        measures = self.project.measures
-        for idx, m in enumerate(measures):
-            next_ms = measures[idx + 1].ms if idx + 1 < len(measures) else (m.ms + 2000.0)
-            if next_ms < start_ms - 10:
+        for m in self.project.measures:
+            if m.end_ms < start_ms - 10:
                 continue
             if m.ms > end_ms:
                 break
 
             bx = left_pad + (m.ms - start_ms) * px_per_ms
-            next_bx = left_pad + (next_ms - start_ms) * px_per_ms
             bx_px = int(round(bx))
 
             if bx >= left_pad - 2 and bx <= right_edge:
@@ -650,10 +643,9 @@ class ModernTabCanvas(QWidget):
                     painter.setFont(bar_font)
 
             beats = max(1, m.numerator)
-            bar_width_px = next_bx - bx
-            if bar_width_px / beats >= 10.0:
-                for b in range(1, beats):
-                    sub_x = bx + (bar_width_px * b) / beats
+            if (m.end_ms - m.ms) * px_per_ms >= 10 * len(m.beat_ms):
+                for b, beat_ms in enumerate(m.beat_ms[1:], 1):
+                    sub_x = left_pad + (beat_ms - start_ms) * px_per_ms
                     if sub_x < left_pad or sub_x > right_edge:
                         continue
                     is_half_bar = (beats % 2 == 0 and b == beats // 2)
@@ -952,10 +944,7 @@ class ModernTabCanvas(QWidget):
             end_bar_i = min(total_bars, (page_idx + 1) * bars_per_page)
 
             start_ms = active_measures[start_bar_i].ms
-            if end_bar_i < len(self.project.measures):
-                end_ms = self.project.measures[end_bar_i].ms
-            else:
-                end_ms = last_note_ms + 400.0
+            end_ms = active_measures[end_bar_i - 1].end_ms
 
             slice_duration = max(500.0, end_ms - start_ms)
             pdf_px_per_ms = usable_w / slice_duration
