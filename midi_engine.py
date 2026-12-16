@@ -847,58 +847,68 @@ class ReliableAudioEngine:
         with self._lock:
             if self._stop_flag:
                 return False
-            self._close_outputs()
-            if device_id in ("auto", "fluidsynth") and self._start_fluidsynth():
-                self.output_id = "fluidsynth"
-                self.output_label = "FluidSynth (Built-in SF2)"
-                self._apply_all_tracks_locked()
-                return True
-
-            if device_id.startswith("winmm:") and sys.platform == "win32":
-                parts = device_id.split(":", 2)
-                try:
-                    w_id = int(parts[1])
-                    w_name = parts[2] if len(parts) > 2 else f"Windows MIDI {w_id}"
-                    self._outport = _WinMMOutput(w_id, w_name)
-                    self.output_id = device_id
-                    self.output_label = w_name
-                    self._apply_all_tracks_locked()
-                    return self._outport is not None
-                except Exception:
-                    self._close_port()
-
-            target_port = device_id[5:] if device_id.startswith("port:") else None
+            if self._playing:
+                self._capture_held_notes_locked()
             try:
-                ports = mido.get_output_names()
-                chosen = None
-                if target_port and target_port in ports:
-                    chosen = target_port
-                elif ports:
-                    chosen = ports[0]
-                if chosen:
-                    self._outport = mido.open_output(chosen)
-                    self.output_id = f"port:{chosen}"
-                    self.output_label = chosen
-                    self._apply_all_tracks_locked()
-                    return self._outport is not None
+                return self._switch_output_locked(device_id)
+            finally:
+                # Driver startup and SoundFont loading are not part of song time.
+                if self._playing:
+                    self._start_perf = time.perf_counter()
+
+    def _switch_output_locked(self, device_id: str) -> bool:
+        self._close_outputs()
+        if device_id in ("auto", "fluidsynth") and self._start_fluidsynth():
+            self.output_id = "fluidsynth"
+            self.output_label = "FluidSynth (Built-in SF2)"
+            self._apply_all_tracks_locked()
+            return True
+
+        if device_id.startswith("winmm:") and sys.platform == "win32":
+            parts = device_id.split(":", 2)
+            try:
+                w_id = int(parts[1])
+                w_name = parts[2] if len(parts) > 2 else f"Windows MIDI {w_id}"
+                self._outport = _WinMMOutput(w_id, w_name)
+                self.output_id = device_id
+                self.output_label = w_name
+                self._apply_all_tracks_locked()
+                return self._outport is not None
             except Exception:
                 self._close_port()
 
-            if sys.platform == "win32":
-                for dev_id, pname in _enum_winmm_outputs():
-                    try:
-                        self._outport = _WinMMOutput(dev_id, pname)
-                        self.output_id = f"winmm:{dev_id}:{pname}"
-                        self.output_label = pname
-                        self._apply_all_tracks_locked()
-                        if self._outport is not None:
-                            return True
-                    except Exception:
-                        self._close_port()
+        target_port = device_id[5:] if device_id.startswith("port:") else None
+        try:
+            ports = mido.get_output_names()
+            chosen = None
+            if target_port and target_port in ports:
+                chosen = target_port
+            elif ports:
+                chosen = ports[0]
+            if chosen:
+                self._outport = mido.open_output(chosen)
+                self.output_id = f"port:{chosen}"
+                self.output_label = chosen
+                self._apply_all_tracks_locked()
+                return self._outport is not None
+        except Exception:
+            self._close_port()
 
-            self.output_id = "none"
-            self.output_label = "(No MIDI Output)"
-            return False
+        if sys.platform == "win32":
+            for dev_id, pname in _enum_winmm_outputs():
+                try:
+                    self._outport = _WinMMOutput(dev_id, pname)
+                    self.output_id = f"winmm:{dev_id}:{pname}"
+                    self.output_label = pname
+                    self._apply_all_tracks_locked()
+                    if self._outport is not None:
+                        return True
+                except Exception:
+                    self._close_port()
+
+        self.output_id = "none"
+        self.output_label = "(No MIDI Output)"
+        return False
 
     def _init_backend(self):
         self.set_output_device("auto")
@@ -1045,17 +1055,20 @@ class ReliableAudioEngine:
             self._playing = True
             self._wake_event.set()
 
+    def _capture_held_notes_locked(self):
+        """Keep the event cursor and melodic tails across a pause or output change."""
+        self._base_ms = self.get_current_ms()
+        self._paused_notes.extend(
+            ev for voice in self._voices.values() for ev in voice.owners.values()
+            if ev.channel != 9 and ev.start_ms + ev.duration_ms > self._base_ms
+        )
+
     def pause(self):
         with self._lock:
             if not self._playing:
                 return
-            self._base_ms = self.get_current_ms()
+            self._capture_held_notes_locked()
             self._playing = False
-            # A pause keeps the cursor. An explicit seek discards these tails.
-            self._paused_notes.extend(
-                ev for voice in self._voices.values() for ev in voice.owners.values()
-                if ev.channel != 9 and ev.start_ms + ev.duration_ms > self._base_ms
-            )
             self._all_notes_off()
 
     def _set_pitch_locked(self, ch: int, ms: float):
@@ -1124,6 +1137,10 @@ class ReliableAudioEngine:
         if self._click_timer is not None:
             self._click_timer.cancel()
             self._click_timer = None
+            self._send_note_off(9, self._click_note)
+        # Release each physical key even on devices that ignore All Notes Off.
+        for ch, note in self._voices:
+            self._send_note_off(ch, note)
         self._voices.clear()
         self._channel_pitch.clear()
         for ch in range(16):

@@ -110,6 +110,58 @@ class PlaybackTests(unittest.TestCase):
         self.drive(e, 2, 250)
         self.assertEqual(self.notes(), [(2, "note_on", 62), (250, "note_off", 62)])
 
+    def test_slow_output_switch_preserves_clock_and_only_held_melody(self):
+        e = self.make_engine(parse(on(60), on(38, channel=9),
+                                   mido.Message("program_change", program=45, time=100),
+                                   mido.Message("control_change", control=7, value=56),
+                                   mido.Message("pitchwheel", pitch=1024),
+                                   off(38, channel=9, time=400), on(64), off(64, time=250), off(60, time=250)))
+        old = e._outport
+        new = Mock()
+        with patch("midi_engine.time.perf_counter", return_value=10) as clock:
+            e.set_speed(2)
+            e.play()
+            e._advance_locked(0)
+            clock.return_value += 0.125
+            e._advance_locked(e.get_current_ms())
+
+            def slow_open(name):
+                old.close.assert_called_once()
+                clock.return_value += 2
+                return new
+
+            with patch("midi_engine.mido.get_output_names", return_value=["next"]), \
+                 patch("midi_engine.mido.open_output", side_effect=slow_open):
+                self.assertTrue(e.set_output_device("port:next"))
+            self.assertEqual(e.get_current_ms(), 250)
+            self.assertTrue(e.is_playing())
+            for delta in (0, 0.125, 0.125, 0.125):
+                clock.return_value += delta
+                e._advance_locked(e.get_current_ms())
+        self.assertEqual([m.note for _, m in self.messages if m.type == "note_off"], [38, 60])
+        self.assertEqual([c.args[0].bytes() for c in new.send.call_args_list], [
+            [0xC0, 45], [0xB0, 7, 56], [0xB9, 7, 64], [0xE0, 0, 72], [0x90, 60, 64],
+            [0x90, 64, 64], [0x80, 64, 0], [0x80, 60, 0], [0xE0, 0, 64],
+        ])
+
+    def test_repeated_seek_discards_intermediate_attacks_and_paused_tails(self):
+        e = self.make_engine(parse(on(60), off(60, time=500), on(62), off(62, time=500),
+                                   on(64, time=1000), off(64, time=500)))
+        with patch("midi_engine.time.perf_counter", return_value=10) as clock:
+            e.play()
+            for _ in range(20):
+                e.seek(0)
+                e._advance_locked(0)
+                clock.return_value += 0.25
+                e.pause()
+                e.seek(2000)
+                e.play()
+                e._advance_locked(2000)
+                e._advance_locked(2001)
+            e.shutdown()
+        self.assertEqual([(kind, n) for _, kind, n in self.notes()],
+                         [("note_on", 60), ("note_off", 60), ("note_on", 64), ("note_off", 64)] * 20)
+
     def test_stale_count_in_cannot_stop_note_after_seek_or_shutdown(self):
         for action in ("seek", "shutdown"):
             with self.subTest(action=action):
