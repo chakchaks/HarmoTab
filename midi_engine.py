@@ -11,6 +11,8 @@ from typing import Literal
 
 import mido
 
+from midi_timing import TempoMap
+
 if sys.platform == "win32":
     base_dir = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
     for sub in ("", "assets", os.path.join("assets", "fluidsynth_bin")):
@@ -234,6 +236,7 @@ class MidiProject:
         self.track_colors: dict[int, object] = {}
         self.visible_tracks: set[int] = set()
         self.audible_tracks: set[int] = set()
+        self.tempo_map = TempoMap(480)
         self.bpm = 120.0
         self.time_sig = (4, 4)
         self.song_key = "—"
@@ -522,10 +525,12 @@ class MidiProject:
 
         abs_events.sort(key=lambda x: x[0])
 
-        current_tempo = 500000
-        last_tick = 0
+        self.tempo_map = TempoMap(tpb, (
+            (tick, msg.tempo) for tick, _, msg in abs_events if msg.type == "set_tempo"
+        ))
+        self.bpm = round(self.tempo_map.bpm_at_ms(0), 1)
+        last_tick = abs_events[-1][0] if abs_events else 0
         current_ms = 0.0
-        first_bpm_set = False
 
         channel_pitch_raw: dict[int, int] = {ch: 0 for ch in range(16)}
         channel_bend_range: dict[int, float] = {ch: 2.0 for ch in range(16)}
@@ -537,27 +542,15 @@ class MidiProject:
         active_notes: dict[tuple[int, int, int], list[NoteEvent]] = {}
         raw_lyric_items: list[tuple[float, str, bool]] = []
 
-        tempo_points = [(0, 500000)]
         sig_points = [(0, 4, 4)]
 
         track_end_ms = [0.0] * len(mid.tracks)
         for tick, source, msg in abs_events:
-            delta_ticks = tick - last_tick
-            if delta_ticks > 0:
-                current_ms += mido.tick2second(delta_ticks, tpb, current_tempo) * 1000.0
-                last_tick = tick
+            current_ms = self.tempo_map.tick_to_ms(tick)
             track_end_ms[source] = current_ms
 
             if msg.type == "program_change":
                 self._append_control(ChannelEvent(current_ms, msg.channel, "program", msg.program))
-            elif msg.type == "set_tempo":
-                if msg.tempo <= 0:
-                    raise ValueError("Invalid MIDI tempo")
-                current_tempo = msg.tempo
-                tempo_points.append((tick, current_tempo))
-                if not first_bpm_set:
-                    self.bpm = round(mido.tempo2bpm(current_tempo), 1)
-                    first_bpm_set = True
             elif msg.type == "time_signature":
                 sig_points.append((tick, msg.numerator, msg.denominator))
                 if tick == 0 or len(sig_points) == 2:
@@ -670,22 +663,9 @@ class MidiProject:
             self.audible_tracks.add(t_idx)
 
         max_tick = max(last_tick + tpb * 8, tpb * 16)
-        self._build_measures(tpb, max_tick, tempo_points, sig_points)
+        self._build_measures(tpb, max_tick, sig_points)
 
-    def _build_measures(self, tpb: int, max_tick: int, tempo_points, sig_points):
-        def tick_to_ms(target_tick: int) -> float:
-            ms = 0.0
-            prev_t = 0
-            cur_tempo = 500000
-            for tp_tick, tp_val in tempo_points:
-                if tp_tick >= target_tick:
-                    break
-                ms += mido.tick2second(tp_tick - prev_t, tpb, cur_tempo) * 1000.0
-                prev_t = tp_tick
-                cur_tempo = tp_val
-            ms += mido.tick2second(target_tick - prev_t, tpb, cur_tempo) * 1000.0
-            return ms
-
+    def _build_measures(self, tpb: int, max_tick: int, sig_points):
         sig_idx = 0
         cur_num, cur_den = sig_points[0][1], sig_points[0][2]
         cur_tick = 0
@@ -698,7 +678,7 @@ class MidiProject:
                 cur_num, cur_den = sig_points[sig_idx][1], sig_points[sig_idx][2]
                 is_change = True
 
-            bar_ms = tick_to_ms(cur_tick)
+            bar_ms = self.tempo_map.tick_to_ms(cur_tick)
             self.measures.append(MeasureEvent(bar_num, bar_ms, cur_num, cur_den, is_change or bar_num == 1))
             if bar_ms > self.total_duration_ms + 4000.0 and bar_num > 4:
                 break
