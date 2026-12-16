@@ -1,8 +1,47 @@
 import music_keys
 
 
+def _chromatic_solo(lowest: int) -> dict[int, tuple[str, str]]:
+    # Prefer unslid F and the next group's first blow for repeated C notes.
+    octave = (
+        ("+", 1), ("+<", 1), ("-", 1), ("-<", 1),
+        ("+", 2), ("-", 2), ("-<", 2),
+        ("+", 3), ("+<", 3), ("-", 3), ("-<", 3), ("-", 4),
+    )
+    actions = {"+": "blow", "-": "draw", "+<": "slide", "-<": "slide"}
+    layout = {}
+    for pitch in range(lowest, 36):
+        group, degree = divmod(pitch, 12)
+        prefix, hole = octave[degree]
+        number = f"•{hole}" if group < 0 else str(4 * group + hole)
+        layout[pitch] = (prefix + number, actions[prefix])
+
+    # The high D is played on the final draw with the slide in.
+    layout[36] = ("+12", "blow")
+    layout[37] = ("+<12", "slide")
+    layout[38] = ("-<12", "slide")
+    return layout
+
+
+def _tremolo_solo() -> dict[int, tuple[str, str]]:
+    layout = {}
+    for group in range(3):
+        for hole, degree in enumerate((0, 2, 4, 5, 7, 9, 12, 11), start=1):
+            sign, action = ("+", "blow") if hole % 2 else ("-", "draw")
+            # For repeated C, the next group takes priority over holes 7 and 15.
+            layout[12 * group + degree] = (f"{sign}{8 * group + hole}", action)
+    return layout
+
+
 class HarmonicaMapper:
     '''Моделі губних гармонік та розрахунок табулатури й позиції на діатонічному стані.'''
+
+    _SOLO_LAYOUTS = {
+        "Chromatic (12 holes, Solo)": _chromatic_solo(0),
+        "Chromatic (14 holes, Solo)": _chromatic_solo(-5),
+        "Chromatic (16 holes, Solo)": _chromatic_solo(-12),
+        "Tremolo (24 holes, Solo)": _tremolo_solo(),
+    }
 
     HARP_TYPES = [
         "Richter Diatonic (10 holes)",
@@ -11,10 +50,7 @@ class HarmonicaMapper:
         "Melody Maker (10 holes)",
         "Natural Minor (10 holes)",
         "Harmonic Minor (10 holes)",
-        "Chromatic (12 holes, Solo)",
-        "Chromatic (14 holes, Solo)",
-        "Chromatic (16 holes, Solo)",
-        "Tremolo (24 holes, Solo)",
+        *_SOLO_LAYOUTS,
     ]
 
     KEY_SHIFTS = {
@@ -131,77 +167,21 @@ class HarmonicaMapper:
         base_root = 60 + key_shift
         rel = midi_note - base_root
 
-        if "Chromatic" in harp_type:
-            # Стандартна нотація Hohner/Suzuki для 12, 14 та 16 отворів:
-            # C4 завжди = +1 (отвори 1..12 мають однакову нумерацію на всіх моделях!),
-            # а додаткові нижні отвори нижче C4 позначаються з крапкою нижнього регістру: •1..•4 (або •3..•4 для 14-отвірної).
-            if "16" in harp_type:
-                min_rel = -12  # C3 (•1..•4)
-            elif "14" in harp_type:
-                min_rel = -5   # G3 (•3..•4)
-            else:
-                min_rel = 0    # C4 (1..12)
+        mapping = cls._SOLO_LAYOUTS.get(harp_type)
+        if mapping is None:
+            mapping = cls._diatonic_layout(harp_type)
 
-            max_rel = 38  # D7 (+<12)
-            if min_rel <= rel <= max_rel:
-                solo_map = {
-                    0: (0, "+", "blow"),
-                    1: (0, "+<", "slide"),
-                    2: (0, "-", "draw"),
-                    3: (0, "-<", "slide"),
-                    4: (1, "+", "blow"),
-                    5: (1, "-", "draw"),
-                    6: (1, "-<", "slide"),
-                    7: (2, "+", "blow"),
-                    8: (2, "+<", "slide"),
-                    9: (2, "-", "draw"),
-                    10: (2, "-<", "slide"),
-                    11: (3, "-", "draw"),
-                }
-                if rel < 0:
-                    # Нижній регістр (октава C3..B3, rel = -12..-1 -> reg_idx = 0..11)
-                    reg_rel = rel + 12
-                    pc = reg_rel % 12
-                    h_off, prefix, action = solo_map[pc]
-                    low_hole = 1 + h_off  # 1..4 (для 14-отвірної це отвори 3..4, для 16-отвірної 1..4)
-                    hole_label = f"{prefix}•{low_hole}"
-                else:
-                    # Основний регістр (C4 і вище — ідентичний 12-отвірній гармоніці)
-                    oct_idx = rel // 12
-                    pc = rel % 12
-                    h_off, prefix, action = solo_map[pc]
-                    hole_num = 1 + oct_idx * 4 + h_off
-                    if hole_num > 12:
-                        # Верхній D7/C#7 на 12-му отворі (+<12 / -<12)
-                        hole_num = 12
-                    hole_label = f"{prefix}{hole_num}"
+        if rel in mapping:
+            hole_label, action = mapping[rel]
+            label = cls.midi_to_note_name(midi_note, prefer_flats) if display_mode == "notes" else hole_label
+            return {"label": label, "playable": True, "action": action}
 
-                label = cls.midi_to_note_name(midi_note, prefer_flats) if display_mode == "notes" else hole_label
-                return {"label": label, "playable": True, "action": action}
+        note_str = cls.midi_to_note_name(midi_note, prefer_flats)
+        label = note_str if display_mode == "notes" else f"[{note_str}]"
+        return {"label": label, "playable": False, "action": "out_of_range"}
 
-            note_str = cls.midi_to_note_name(midi_note, prefer_flats)
-            label = note_str if display_mode == "notes" else f"[{note_str}]"
-            return {"label": label, "playable": False, "action": "out_of_range"}
-
-        if "Tremolo" in harp_type:
-            if 0 <= rel <= 35:
-                oct_idx = rel // 12
-                pc = rel % 12
-                tremolo_map = {
-                    0: (1, "+"), 2: (2, "-"), 4: (3, "+"), 5: (4, "-"),
-                    7: (5, "+"), 9: (6, "-"), 11: (8, "-")
-                }
-                if pc in tremolo_map:
-                    h_off, sign = tremolo_map[pc]
-                    hole_num = oct_idx * 8 + h_off
-                    hole_label = f"{sign}{hole_num}"
-                    label = cls.midi_to_note_name(midi_note, prefer_flats) if display_mode == "notes" else hole_label
-                    return {"label": label, "playable": True, "action": "blow" if sign == "+" else "draw"}
-
-            note_str = cls.midi_to_note_name(midi_note, prefer_flats)
-            label = note_str if display_mode == "notes" else f"[{note_str}]"
-            return {"label": label, "playable": False, "action": "out_of_range"}
-
+    @classmethod
+    def _diatonic_layout(cls, harp_type: str):
         mapping = dict(cls.RICHTER_MAP)
         if "Paddy Richter" in harp_type:
             mapping[9] = ("+3", "blow")
@@ -234,11 +214,4 @@ class HarmonicaMapper:
             mapping[27] = ("+8", "blow")
             mapping[34] = ("+10", "blow")
 
-        if rel in mapping:
-            hole_label, action = mapping[rel]
-            label = cls.midi_to_note_name(midi_note, prefer_flats) if display_mode == "notes" else hole_label
-            return {"label": label, "playable": True, "action": action}
-
-        note_str = cls.midi_to_note_name(midi_note, prefer_flats)
-        label = note_str if display_mode == "notes" else f"[{note_str}]"
-        return {"label": label, "playable": False, "action": "out_of_range"}
+        return mapping
