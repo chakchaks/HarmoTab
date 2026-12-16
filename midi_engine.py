@@ -11,6 +11,7 @@ from typing import Literal
 
 import mido
 
+from music_keys import FLAT_SONG_KEYS, KEY_TO_PC_MODE
 from midi_timing import MeasureEvent, TempoMap, build_measures
 
 if sys.platform == "win32":
@@ -193,17 +194,6 @@ class MidiProject:
     MAJOR_PROFILE = [6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88]
     MINOR_PROFILE = [6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17]
 
-    KEY_TO_PC_MODE = {
-        "C": (0, False), "G": (7, False), "D": (2, False), "A": (9, False),
-        "E": (4, False), "B": (11, False), "F#": (6, False), "C#": (1, False),
-        "F": (5, False), "Bb": (10, False), "Eb": (3, False), "Ab": (8, False),
-        "Db": (1, False), "Gb": (6, False), "Cb": (11, False),
-        "Am": (9, True), "Em": (4, True), "Bm": (11, True), "F#m": (6, True),
-        "C#m": (1, True), "G#m": (8, True), "D#m": (3, True), "A#m": (10, True),
-        "Dm": (2, True), "Gm": (7, True), "Cm": (0, True), "Fm": (5, True),
-        "Bbm": (10, True), "Ebm": (3, True), "Abm": (8, True)
-    }
-
     PC_NAMES_SHARP = ["C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"]
 
     def __init__(self):
@@ -345,32 +335,30 @@ class MidiProject:
     def _get_active_key_at_ms(self, ms: float) -> str:
         return self.key_info_at_ms(ms)[0]
 
+    def spelling_preference(self, pitch: int, ms: float) -> bool | None:
+        """Choose the accidental at the attack without changing MIDI pitch."""
+        if pitch % 12 not in (1, 3, 6, 8, 10):
+            return None
+        key, estimated = self.key_info_at_ms(ms)
+        if estimated or key in ("—", "C", "Am"):
+            # Preserve mixed C#, Eb, F#, Ab, Bb for music without a signed key.
+            return pitch % 12 in (3, 8, 10)
+        return key in FLAT_SONG_KEYS
+
     def _assign_contextual_accidentals(self):
-        """Призначає стандартну індивідуальну альтерацію (бемоль або дієз) для кожної хроматичної ноти."""
-        if not self.notes:
-            return
-        default_flat_by_pc = {1: False, 3: True, 6: False, 8: True, 10: True}
         for ev in self.notes:
-            if ev.channel == 9:
-                ev.prefer_flat = None
-                continue
-            pc = ev.note % 12
-            ev.prefer_flat = default_flat_by_pc.get(pc, None)
+            ev.prefer_flat = None if ev.channel == 9 else self.spelling_preference(ev.note, ev.start_ms)
 
     def _compute_staff_spelling_and_key(self):
         if self.key_changes and self.key_changes[0][0] == 0:
             self.song_key = self.key_changes[0][1]
-            self._key_pc, self._key_is_minor = self.KEY_TO_PC_MODE[self.song_key]
+            self._key_pc, self._key_is_minor = KEY_TO_PC_MODE[self.song_key]
             self.song_key_is_estimated = False
         else:
             self.song_key, self._key_pc, self._key_is_minor = self._estimate_key_from_notes()
             self.song_key_is_estimated = self.song_key != "—"
 
-        flat_keys = {
-            "F", "Bb", "Eb", "Ab", "Db", "Gb", "Cb",
-            "Dm", "Gm", "Cm", "Fm", "Bbm", "Ebm", "Abm"
-        }
-        self.prefer_flats_by_notes = self.song_key in flat_keys if self.song_key != "—" else None
+        self.prefer_flats_by_notes = self.song_key in FLAT_SONG_KEYS if self.song_key != "—" else None
         self._assign_contextual_accidentals()
 
     def _shift_song_key(self, semitones: int):
@@ -381,19 +369,15 @@ class MidiProject:
         if self.key_changes:
             shifted_changes = []
             for k_ms, k_name in self.key_changes:
-                if k_name in self.KEY_TO_PC_MODE:
-                    k_pc, k_min = self.KEY_TO_PC_MODE[k_name]
+                if k_name in KEY_TO_PC_MODE:
+                    k_pc, k_min = KEY_TO_PC_MODE[k_name]
                     nk_pc = (k_pc + semitones) % 12
                     nk_root = self.PC_NAMES_SHARP[nk_pc]
                     shifted_changes.append((k_ms, f"{nk_root}m" if k_min else nk_root))
                 else:
                     shifted_changes.append((k_ms, k_name))
             self.key_changes = shifted_changes
-        flat_keys = {
-            "F", "Bb", "Eb", "Ab", "Db", "Gb", "Cb",
-            "Dm", "Gm", "Cm", "Fm", "Bbm", "Ebm", "Abm"
-        }
-        self.prefer_flats_by_notes = self.song_key in flat_keys
+        self.prefer_flats_by_notes = self.song_key in FLAT_SONG_KEYS if self.song_key != "—" else None
 
     @classmethod
     def from_file(cls, filepath: str):
@@ -507,7 +491,7 @@ class MidiProject:
                 signatures[tick] = (msg.numerator, msg.denominator)
             elif msg.type == "key_signature":
                 ks_val = getattr(msg, "key", None)
-                if ks_val and ks_val in self.KEY_TO_PC_MODE:
+                if ks_val and ks_val in KEY_TO_PC_MODE:
                     # abs_events is stable in track and message order.
                     if self.key_changes and self.key_changes[-1][0] == current_ms:
                         self.key_changes[-1] = (current_ms, ks_val)

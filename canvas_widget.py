@@ -559,6 +559,14 @@ class ModernTabCanvas(QWidget):
             painter.setPen(QPen(self.theme["playhead"], 2.4))
             painter.drawLine(px_int, 0, px_int, int(h))
 
+    def _prefer_flats_for(self, ev, bend_pitch=None):
+        preference = ev.prefer_flat
+        if bend_pitch is not None and ev.channel != 9:
+            preference = self.project.spelling_preference(bend_pitch, ev.start_ms)
+        return HarmonicaMapper.should_prefer_flats(
+            self.harp_key, self.project.song_key, self.accidental_mode, preference
+        )
+
     def render_viewport_slice(
         self,
         painter: QPainter,
@@ -589,12 +597,6 @@ class ModernTabCanvas(QWidget):
 
         min_d, max_d = diatonic_bounds if diatonic_bounds else (self.MIN_DIATONIC, self.MAX_DIATONIC)
         top_offset = origin_y + (26 if is_printing else max(32, int(row_height * 1.4)))
-        prefer_flats = HarmonicaMapper.should_prefer_flats(
-            self.harp_key,
-            self.project.song_key,
-            self.accidental_mode,
-            detected_prefer_flats=self.project.prefer_flats_by_notes
-        )
 
         for d_idx in range(min_d, max_d + 1):
             y_center = (max_d - d_idx) * row_height + top_offset + row_height / 2
@@ -676,11 +678,7 @@ class ModernTabCanvas(QWidget):
                 continue
             if ev.start_ms + ev.duration_ms <= start_ms + 1e-6:
                 continue
-            note_prefer_flats = (
-                ev.prefer_flat
-                if (self.accidental_mode == "auto" and ev.prefer_flat is not None)
-                else prefer_flats
-            )
+            note_prefer_flats = self._prefer_flats_for(ev)
             s_key = (ev.note, note_prefer_flats)
             staff_pos = self._staff_cache.get(s_key)
             if staff_pos is None:
@@ -713,7 +711,8 @@ class ModernTabCanvas(QWidget):
                 if semi_delta != 0:
                     bent_midi = max(21, min(108, ev.note + semi_delta))
                     bent_info = HarmonicaMapper.get_tab(
-                        bent_midi, self.harp_type, self.harp_key, self.tab_display_mode, prefer_flats=note_prefer_flats
+                        bent_midi, self.harp_type, self.harp_key, self.tab_display_mode,
+                        prefer_flats=self._prefer_flats_for(ev, bent_midi)
                     )
                     if bent_info["label"] != label:
                         label = f"{label}→{bent_info['label']}"
@@ -897,17 +896,8 @@ class ModernTabCanvas(QWidget):
             painter.end()
             return True
 
-        prefer_flats = HarmonicaMapper.should_prefer_flats(
-            self.harp_key,
-            self.project.song_key,
-            self.accidental_mode,
-            detected_prefer_flats=self.project.prefer_flats_by_notes
-        )
         d_indices = [
-            HarmonicaMapper.get_staff_position(
-                n.note,
-                n.prefer_flat if (self.accidental_mode == "auto" and n.prefer_flat is not None) else prefer_flats
-            )[0]
+            HarmonicaMapper.get_staff_position(n.note, self._prefer_flats_for(n))[0]
             for n in visible_notes
         ]
         min_d = max(self.MIN_DIATONIC, min(d_indices) - 2)

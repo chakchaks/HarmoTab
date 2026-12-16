@@ -1,3 +1,6 @@
+from music_keys import FLAT_SONG_KEYS
+
+
 class HarmonicaMapper:
     '''Моделі губних гармонік та розрахунок табулатури й позиції на діатонічному стані.'''
 
@@ -21,11 +24,6 @@ class HarmonicaMapper:
     }
 
     FLAT_KEYS = {"F", "Bb", "Eb", "Ab", "Db", "Gb", "Cb", "Low F"}
-    FLAT_SONG_KEYS = {
-        "F", "Bb", "Eb", "Ab", "Db", "Gb", "Cb",
-        "Dm", "Gm", "Cm", "Fm", "Bbm", "Ebm", "Abm"
-    }
-
     NOTE_NAMES_SHARP = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
     NOTE_NAMES_FLAT = ["C", "Db", "D", "Eb", "E", "F", "Gb", "G", "Ab", "A", "Bb", "B"]
 
@@ -44,7 +42,7 @@ class HarmonicaMapper:
         if detected_prefer_flats is not None:
             return detected_prefer_flats
         if song_key and song_key != "—":
-            return song_key in cls.FLAT_SONG_KEYS
+            return song_key in FLAT_SONG_KEYS
         return harp_key in cls.FLAT_KEYS
 
     RICHTER_MAP = {

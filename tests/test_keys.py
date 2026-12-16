@@ -1,5 +1,9 @@
 """M1: the MIDI file, note attack and display cursor have distinct roles."""
+import os
 import unittest
+from unittest.mock import Mock
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import mido
 
@@ -47,3 +51,65 @@ class KeyTimelineTests(unittest.TestCase):
         drums = project([on(36, channel=9), key("G", 500), off(36, 50, channel=9)])
         self.assertEqual(drums.key_info_at_ms(0), ("—", False))
         self.assertEqual(drums.key_info_at_ms(500), ("G", False))
+
+
+class SpellingTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        from PyQt6.QtWidgets import QApplication
+
+        cls.app = QApplication.instance() or QApplication([])
+
+    def render_text(self, canvas, printing):
+        from PyQt6.QtCore import QRectF
+        from PyQt6.QtGui import QImage, QPainter
+
+        image = QImage(1000, 900, QImage.Format.Format_ARGB32)
+        painter = QPainter(image)
+        recorder = Mock(wraps=painter)
+        try:
+            canvas.render_viewport_slice(recorder, 0, 2000, QRectF(0, 0, 1000, 900),
+                                         0.4, 16, 14, is_printing=printing)
+        finally:
+            painter.end()
+        # The active note is painted last. Read left to right as the player does.
+        labels = [(x.x() if isinstance(x, QRectF) else x, text)
+                  for (x, _, text), _kwargs in recorder.drawText.call_args_list]
+        return [text for _, text in sorted(labels)]
+
+    def test_modulation_and_manual_overrides_on_both_surfaces(self):
+        from canvas_widget import ModernTabCanvas
+
+        p = project([key("D"), key("Db", 1000)], [on(), off(time=1000), on(), off(time=1000)])
+        canvas = ModernTabCanvas(p)
+        canvas.tab_display_mode = "notes"
+        for mode, names, signs in [
+            ("auto", ["C#4", "Db4"], ["♯", "♭"]),
+            ("flats", ["Db4", "Db4"], ["♭", "♭"]),
+            ("sharps", ["C#4", "C#4"], ["♯", "♯"]),
+        ]:
+            canvas.accidental_mode = mode
+            for printing in (False, True):
+                with self.subTest(mode=mode, printing=printing):
+                    labels = self.render_text(canvas, printing)
+                    self.assertEqual([s for s in labels if s in ("C#4", "Db4")], names)
+                    self.assertEqual([s for s in labels if s in ("♯", "♭")], signs)
+        self.assertEqual([(n.note, n.prefer_flat) for n in p.notes], [(61, False), (61, True)])
+
+    def test_bend_keeps_attack_key_without_changing_pitch_or_wheel(self):
+        from canvas_widget import ModernTabCanvas
+
+        p = project([key("Fm"), key("Em", 500)],
+                    [on(60), mido.Message("pitchwheel", pitch=4096, time=700), off(60, 300)])
+        canvas = ModernTabCanvas(p)
+        note = p.notes[0]
+        self.assertTrue(canvas._prefer_flats_for(note, 61))
+        canvas.accidental_mode = "sharps"
+        self.assertFalse(canvas._prefer_flats_for(note, 61))
+        self.assertEqual((note.note, note.prefer_flat), (60, None))
+        self.assertEqual(p.channel_bends[0], [(700, 4096)])
+
+    def test_neutral_and_unsigned_music_keep_mixed_spelling(self):
+        for signature in ([], [key("C")], [key("Am")]):
+            p = project(signature + [on(n) for n in (61, 63, 66, 68, 70)])
+            self.assertEqual([n.prefer_flat for n in p.notes], [False, True, False, True, True])
