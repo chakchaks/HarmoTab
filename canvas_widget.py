@@ -651,7 +651,7 @@ class ModernTabCanvas(QWidget):
         bar_text_color = QColor("#2C3E50") if is_printing else self.theme["bar_text"]
 
         painter.save()
-        painter.setClipRect(target_rect)
+        painter.setClipRect(target_rect, Qt.ClipOperation.IntersectClip)
         painter.fillRect(target_rect, bg_color)
 
         origin_x = target_rect.x()
@@ -755,6 +755,8 @@ class ModernTabCanvas(QWidget):
             vis_start = max(ev.start_ms, start_ms)
             vis_end = min(ev.start_ms + ev.duration_ms, end_ms)
             x = left_pad + (vis_start - start_ms) * px_per_ms
+            if x >= right_edge:
+                break
             y_center = (max_d - d_idx) * row_height + top_offset + row_height / 2
             y = y_center - box_h / 2
 
@@ -882,13 +884,13 @@ class ModernTabCanvas(QWidget):
 
             if label_w > raw_w + 0.5 and inside_color != outside_color:
                 painter.save()
-                painter.setClipRect(QRectF(x, y, raw_w, box_h))
+                painter.setClipRect(QRectF(x, y, raw_w, box_h), Qt.ClipOperation.IntersectClip)
                 painter.setPen(QPen(inside_color))
                 painter.drawText(text_rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, label)
                 painter.restore()
 
                 painter.save()
-                painter.setClipRect(QRectF(x + raw_w, y, label_w - raw_w, box_h))
+                painter.setClipRect(QRectF(x + raw_w, y, label_w - raw_w, box_h), Qt.ClipOperation.IntersectClip)
                 if not is_printing and is_hi:
                     sh_c = QColor(self.theme["bg"])
                     sh_c.setAlpha(int(225 * track_opacity))
@@ -900,7 +902,7 @@ class ModernTabCanvas(QWidget):
                 painter.restore()
             else:
                 painter.save()
-                painter.setClipRect(clip_rect)
+                painter.setClipRect(clip_rect, Qt.ClipOperation.IntersectClip)
                 if not is_printing and is_hi and label_w > raw_w + 0.5:
                     sh_c = QColor(self.theme["bg"])
                     sh_c.setAlpha(int(215 * track_opacity))
@@ -914,7 +916,8 @@ class ModernTabCanvas(QWidget):
                 painter.setFont(tab_font)
 
         painter.fillRect(QRectF(origin_x, origin_y, self.left_margin - 8, target_rect.height()), bg_color)
-        painter.setFont(self._make_px_font("Sans", 12 if is_printing else max(10, int(row_height * 0.52)), bold=True))
+        octave_font = self._make_px_font("Sans", 12 if is_printing else max(10, int(row_height * 0.52)), bold=True)
+        painter.setFont(octave_font)
         for d_idx in range(min_d, max_d + 1):
             if d_idx % 7 == 0:
                 y_center = (max_d - d_idx) * row_height + top_offset + row_height / 2
@@ -922,15 +925,24 @@ class ModernTabCanvas(QWidget):
                 painter.setPen(QPen(bar_text_color))
                 painter.drawText(int(origin_x + 8), int(y_center + 4), f"C{octave}")
 
+        # The fallback music font varies by OS. Fit both glyphs between the
+        # octave labels and the first note without moving the time origin.
+        clefs = (("𝄞", 32, 0.32), ("𝄢", 24, 0.28))
         clef_px = 46 if is_printing else int(row_height * 4.2)
-        painter.setFont(self._make_px_font("Serif", clef_px))
+        clef_metrics = QFontMetrics(self._make_px_font("Serif", clef_px))
+        widest = max(clef_metrics.tightBoundingRect(g).width() for g, _, _ in clefs)
+        available = self.left_margin - QFontMetrics(octave_font).horizontalAdvance("C8") - 16
+        if widest > available:
+            clef_px = max(7, int(clef_px * available / widest))
+        clef_font = self._make_px_font("Serif", clef_px)
+        painter.setFont(clef_font)
         painter.setPen(QPen(staff_color))
-        if min_d <= 32 <= max_d:
-            y_g4 = (max_d - 32) * row_height + top_offset + row_height / 2
-            painter.drawText(int(origin_x + 30), int(y_g4 + clef_px * 0.32), "𝄞")
-        if min_d <= 24 <= max_d:
-            y_f3 = (max_d - 24) * row_height + top_offset + row_height / 2
-            painter.drawText(int(origin_x + 32), int(y_f3 + clef_px * 0.28), "𝄢")
+        for glyph, step, baseline in clefs:
+            if min_d <= step <= max_d:
+                bounds = QFontMetrics(clef_font).tightBoundingRect(glyph)
+                x = left_pad - 4 - bounds.right()
+                y = (max_d - step) * row_height + top_offset + row_height / 2
+                painter.drawText(int(x), int(y + clef_px * baseline), glyph)
 
         painter.restore()
 

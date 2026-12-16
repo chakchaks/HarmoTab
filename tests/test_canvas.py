@@ -6,7 +6,7 @@ import unittest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PyQt6.QtCore import QRectF
-from PyQt6.QtGui import QImage, QPainter
+from PyQt6.QtGui import QColor, QImage, QPainter
 from PyQt6.QtWidgets import QApplication
 
 from canvas_widget import ModernTabCanvas
@@ -19,11 +19,14 @@ class TabPainter(QPainter):
         self.labels = []
         self.bends = []
         self.font_heights = {}
+        self.clefs = {}
 
     def drawText(self, pos, alignment, text):
         if isinstance(pos, QRectF):
             self.labels.append((text, QRectF(pos)))
             self.font_heights[text, pos.x()] = self.fontMetrics().height()
+        elif text in ("𝄞", "𝄢"):
+            self.clefs[text] = self.fontMetrics().tightBoundingRect(text).translated(pos, alignment)
         super().drawText(pos, alignment, text)
 
     def drawPath(self, path):
@@ -50,7 +53,7 @@ class CanvasTests(unittest.TestCase):
         try:
             self.canvas.render_viewport_slice(painter, start, end, QRectF(image.rect()),
                                               scale, row, font, is_printing=printing,
-                                              diatonic_bounds=(25, 43))
+                                              diatonic_bounds=(23, 43))
         finally:
             painter.end()
         return painter
@@ -110,3 +113,28 @@ class CanvasTests(unittest.TestCase):
                 self.assertAlmostEqual(normal["C4"].height(), 49.5)
                 self.assertAlmostEqual(continued["E4"].top() - normal["E4"].top(), 0.58 * 30 * 2)
                 self.assertAlmostEqual(continued["C4"].top(), continued["E4"].bottom())
+
+    def test_clefs_fit_left_margin_at_all_zoom_levels(self):
+        for printing, row in ((False, 14), (False, 30), (False, 38), (True, 32)):
+            with self.subTest(printing=printing, row=row):
+                clefs = self.render(printing, row).clefs
+                self.assertEqual(set(clefs), {"𝄞", "𝄢"})
+                for rect in clefs.values():
+                    self.assertGreaterEqual(rect.left(), 0)
+                    self.assertLess(rect.right(), self.canvas.left_margin)
+
+    def test_short_label_cannot_paint_outside_the_slice(self):
+        self.canvas.project.notes = [NoteEvent(0, 0, 61, 90, 1050, 35)]
+        image = QImage(360, 240, QImage.Format.Format_ARGB32)
+        margin = QColor("#FF00FF")
+        for printing in (False, True):
+            image.fill(margin)
+            painter = QPainter(image)
+            try:
+                self.canvas.render_viewport_slice(painter, 0, 1100, QRectF(0, 0, 300, 240),
+                                                  0.2, 30, 20, is_printing=printing,
+                                                  diatonic_bounds=(26, 31))
+            finally:
+                painter.end()
+            self.assertTrue(all(image.pixel(x, y) == margin.rgb()
+                                for x in range(300, 360) for y in range(240)))

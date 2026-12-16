@@ -824,6 +824,9 @@ class HarmoTabApp(QMainWindow):
             self.vbar.setRange(0, max_v)
             self.vbar.setPageStep(vis_h)
             self.vbar.setSingleStep(self.canvas.row_height * 2)
+        # Range changes clamp the blocked scrollbar without notifying the canvas.
+        if self.canvas.scroll_y > max_v:
+            self.canvas.set_scroll_y(max_v)
         new_v_val = int(self.canvas.scroll_y)
         if self.vbar.value() != new_v_val:
             self.vbar.setValue(new_v_val)

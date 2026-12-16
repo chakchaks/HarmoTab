@@ -193,6 +193,15 @@ class TimingWindowTests(unittest.TestCase):
         self.assertEqual([(c.kwargs["start_ms"], c.kwargs["end_ms"]) for c in draw.call_args_list],
                          [(0, 10_000), (10_000, 13_000)])
 
+    def test_zooming_out_at_bottom_keeps_staff_in_view(self):
+        w = self.window
+        w.canvas.resize(1000, 500)
+        w.on_zoom_y(38)
+        w.vbar.setValue(w.vbar.maximum())
+        w.on_zoom_y(14)
+        self.assertEqual(w.canvas.scroll_y, w.vbar.maximum())
+        self.assertEqual(w.canvas.scroll_y, w.vbar.value())
+
     def test_long_midi_scroll_round_trip_and_return_to_normal_scale(self):
         w = self.window
         midi = mido.MidiFile(type=0, ticks_per_beat=480)
