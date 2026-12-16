@@ -1160,7 +1160,8 @@ class ReliableAudioEngine:
                 break
             self._next_note += 1
             self._consume_controls_locked(cur_ms, ev.controls_before)
-            if ev.track_idx in self.project.audible_tracks:
+            # A delayed poll must not play a burst of notes that have already ended.
+            if ev.start_ms + ev.duration_ms > cur_ms and ev.track_idx in self.project.audible_tracks:
                 # CC7 can rise from zero while this note is held.
                 self._start_voice_locked(ev, cur_ms)
 

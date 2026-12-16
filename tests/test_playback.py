@@ -52,6 +52,35 @@ class PlaybackTests(unittest.TestCase):
     def notes(self):
         return [(t, m.type, m.note) for t, m in self.messages if m.type in ("note_on", "note_off")]
 
+    def test_exact_output_across_tempo_change_and_two_channels(self):
+        p = parse(mido.Message("program_change", channel=1, program=40),
+                  on(60), on(60, channel=1), off(60, time=500), on(62),
+                  mido.MetaMessage("set_tempo", tempo=1_000_000, time=500),
+                  mido.Message("pitchwheel", channel=1, pitch=2048),
+                  mido.Message("control_change", channel=1, control=7, value=85),
+                  off(62), on(64), off(64, time=500), off(60, channel=1))
+        e = self.make_engine(p)
+        e.play()
+        self.drive(e, 0, 1, 500, 1000, 1500, 2000)
+        self.assertEqual([(t, m.bytes()) for t, m in self.messages], [
+            (0, [0xC0, 0]), (0, [0xB0, 7, 64]), (0, [0xC1, 40]), (0, [0xB1, 7, 100]),
+            (0, [0x90, 60, 64]), (0, [0x91, 60, 64]),
+            (500, [0x80, 60, 0]), (500, [0x90, 62, 64]),
+            (1000, [0x80, 62, 0]), (1000, [0xE1, 0, 80]), (1000, [0xB1, 7, 85]),
+            (1000, [0x90, 64, 64]),
+            (2000, [0x81, 60, 0]), (2000, [0x80, 64, 0]), (2000, [0xE1, 0, 64]),
+        ])
+
+    def test_late_poll_skips_ended_notes_but_keeps_channel_changes(self):
+        e = self.make_engine(parse(on(60), off(60, time=40),
+                                   mido.Message("program_change", program=22),
+                                   on(38, channel=9), off(38, channel=9, time=40),
+                                   on(64), off(64, time=80)))
+        self.drive(e, 80, 81, 160)
+        self.assertEqual([(t, m.bytes()) for t, m in self.messages], [
+            (80, [0xC0, 22]), (80, [0x90, 64, 64]), (160, [0x80, 64, 0]),
+        ])
+
     def test_transposed_unison_keeps_longer_duration_in_either_pitch_order(self):
         # Two different notes collapse to the same upper limit after transposition.
         p = parse(on(106), on(107), off(107, time=100), off(106, time=400))
