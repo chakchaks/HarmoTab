@@ -216,3 +216,33 @@ class TimingWindowTests(unittest.TestCase):
             w._on_count_in_tick()
             self.assertTrue(w.engine.is_playing())
             self.assertEqual(w.engine.get_current_ms(), 1250)
+
+    def test_exact_page_boundary_omits_zero_length_notes_and_next_bar_label(self):
+        from PyQt6.QtCore import QRectF
+        from PyQt6.QtGui import QImage, QPainter
+        from midi_engine import NoteEvent
+
+        w = self.window
+        row = w.project.notes[0].track_idx
+        w.project.notes = [
+            NoteEvent(row, 0, 60, 90, 9000, 1000),   # Ends on the page boundary.
+            NoteEvent(row, 0, 62, 90, 9500, 1000),   # Crosses it.
+            NoteEvent(row, 0, 64, 90, 10000, 1000),  # Starts there.
+        ]
+        for printing in (True, False):
+            for start, end in ((0, 10000), (10000, 13000)):
+                with self.subTest(printing=printing, start=start):
+                    image = QImage(1200, 800, QImage.Format.Format_ARGB32)
+                    painter = QPainter(image)
+                    recorder = Mock(wraps=painter)
+                    try:
+                        w.canvas.render_viewport_slice(recorder, start, end, QRectF(0, 0, 1200, 800),
+                                                       0.1, 16, 12, is_printing=printing)
+                    finally:
+                        painter.end()
+                    rects = recorder.drawRect if printing else recorder.drawRoundedRect
+                    widths = sorted(c.args[0].width() for c in rects.call_args_list)
+                    self.assertEqual(widths, [50, 100])
+                    if printing:
+                        labels = [c.args[-1] for c in recorder.drawText.call_args_list]
+                        self.assertNotIn(f"{w.canvas.bar_label_prefix} {5 if start == 0 else 6}", labels)

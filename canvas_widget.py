@@ -631,6 +631,9 @@ class ModernTabCanvas(QWidget):
             if bx >= left_pad - 2 and bx <= right_edge:
                 painter.setPen(QPen(bar_color, 1.5 if m.is_signature_change else 1.1))
                 painter.drawLine(bx_px, int(origin_y), bx_px, int(target_rect.bottom()))
+                if m.ms == end_ms:
+                    # Keep the closing line. The following bar belongs to the next slice.
+                    break
 
                 if is_printing:
                     painter.setPen(QPen(bar_text_color))
@@ -668,11 +671,11 @@ class ModernTabCanvas(QWidget):
         start_note_idx = self._get_note_search_range(start_ms)
         for n_i in range(start_note_idx, len(notes_list)):
             ev = notes_list[n_i]
-            if ev.start_ms > end_ms:
+            if ev.start_ms >= end_ms:
                 break
             if ev.track_idx not in self.project.visible_tracks:
                 continue
-            if ev.start_ms + ev.duration_ms < start_ms:
+            if ev.start_ms + ev.duration_ms <= start_ms + 1e-6:
                 continue
             note_prefer_flats = (
                 ev.prefer_flat
@@ -726,7 +729,7 @@ class ModernTabCanvas(QWidget):
             is_active = (
                 not is_printing
                 and is_hi
-                and ev.start_ms <= cur_ms <= (ev.start_ms + ev.duration_ms)
+                and ev.start_ms <= cur_ms < (ev.start_ms + ev.duration_ms)
             )
 
             items.append([
