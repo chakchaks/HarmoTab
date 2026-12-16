@@ -52,6 +52,37 @@ class PdfTests(unittest.TestCase):
         self.assertTrue(result.startswith(b"%PDF-"))
         self.assertTrue(result.rstrip().endswith(b"%%EOF"))
 
+    def test_high_chromatic_slide_reaches_screen_and_pdf(self):
+        canvas = self.window.canvas
+        canvas.harp_type = "Chromatic (14 holes, Solo)"
+        canvas.accidental_mode = "flats"
+        canvas.resize(900, canvas.get_total_content_height())
+        note = self.window.project.notes[0]
+        note.duration_ms = 1000
+        render = canvas.render_viewport_slice
+
+        def capture(painter, **kwargs):
+            draw = painter.drawText
+            texts = labels[kwargs["is_printing"]] = []
+
+            def record_text(*args):
+                texts.append(args[-1])
+                draw(*args)
+
+            with patch.object(painter, "drawText", record_text):
+                render(painter, **kwargs)
+
+        # The same slide gives D7 in C, and C#8 (spelled Db8 here) in B.
+        for key, pitch in (("C", 98), ("B", 109)):
+            with self.subTest(key=key), patch.object(canvas, "render_viewport_slice", capture):
+                labels = {}
+                canvas.harp_key = key
+                note.note = pitch
+                canvas.grab()
+                self.export(lambda page, total: True)
+                self.assertIn("-<12", labels[False])
+                self.assertIn("-<12", labels[True])
+
     def test_hidden_tracks_preserve_file(self):
         self.window.project.visible_tracks.clear()
         with patch("main.QMessageBox.information") as info:

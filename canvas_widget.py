@@ -170,7 +170,8 @@ class ModernTabCanvas(QWidget):
     loop_changed = pyqtSignal()
 
     MIN_DIATONIC = 14  # C2
-    MAX_DIATONIC = 49  # C7
+    # Chromatic Solo in B reaches MIDI 109 (Db8). Leave one row for the accidental.
+    MAX_DIATONIC = 58  # E8
 
     TREBLE_LINES = {30, 32, 34, 36, 38}
     BASS_LINES = {18, 20, 22, 24, 26}
