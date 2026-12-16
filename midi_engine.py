@@ -11,7 +11,7 @@ from typing import Literal
 
 import mido
 
-from music_keys import FLAT_SONG_KEYS, KEY_TO_PC_MODE
+import music_keys
 from midi_timing import MeasureEvent, TempoMap, build_measures
 
 if sys.platform == "win32":
@@ -178,10 +178,7 @@ class LyricEvent:
 @dataclass(frozen=True)
 class TransposeState:
     pitches: bytes
-    song_key: str
-    key_pc: int
-    prefer_flats: bool | None
-    key_changes: tuple[tuple[float, str], ...]
+    key_shift: int
 
 
 class MidiProject:
@@ -194,7 +191,7 @@ class MidiProject:
     MAJOR_PROFILE = [6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88]
     MINOR_PROFILE = [6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17]
 
-    PC_NAMES_SHARP = ["C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"]
+    KEY_TO_PC_MODE = music_keys.KEY_TO_PC_MODE
 
     def __init__(self):
         self.notes: list[NoteEvent] = []
@@ -223,12 +220,8 @@ class MidiProject:
         self.song_key = "—"
         self.song_key_is_estimated = False
         self.key_changes: list[tuple[float, str]] = []
-        self.prefer_flats_by_notes: bool | None = None
-        self._key_pc = 0
-        self._key_is_minor = False
+        self._key_shift = 0
         self._orig_song_key = "—"
-        self._orig_key_pc = 0
-        self._orig_key_is_minor = False
         self.total_duration_ms = 0.0
         self.transpose_history: list[TransposeState] = []
         self._orig_key_changes = []
@@ -291,7 +284,7 @@ class MidiProject:
             for (ms, _, is_nl), b in zip(raw_items, raw_bytes_list)
         ]
 
-    def _estimate_key_from_notes(self) -> tuple[str, int, bool]:
+    def _estimate_key_from_notes(self) -> str:
         # A late signature cannot determine the key of the preceding music.
         end = self.key_changes[0][0] if self.key_changes else float("inf")
         weights = [0.0] * 12
@@ -302,7 +295,7 @@ class MidiProject:
                 weights[ev.note % 12] += min(ev.duration_ms, end - ev.start_ms)
 
         if not any(weights):
-            return "—", 0, False
+            return "—"
 
         best_score = -1e18
         best_pc = 0
@@ -321,9 +314,11 @@ class MidiProject:
                 best_pc = pc
                 best_minor = True
 
-        root = self.PC_NAMES_SHARP[best_pc]
-        label = f"{root}m" if best_minor else root
-        return label, best_pc, best_minor
+        return music_keys.key_name(best_pc, best_minor)
+
+    @property
+    def prefer_flats_by_notes(self) -> bool | None:
+        return self.song_key in music_keys.FLAT_SONG_KEYS if self.song_key != "—" else None
 
     def key_info_at_ms(self, ms: float) -> tuple[str, bool]:
         """Return the active key and whether it comes from the opening estimate."""
@@ -343,7 +338,7 @@ class MidiProject:
         if estimated or key in ("—", "C", "Am"):
             # Preserve mixed C#, Eb, F#, Ab, Bb for music without a signed key.
             return pitch % 12 in (3, 8, 10)
-        return key in FLAT_SONG_KEYS
+        return key in music_keys.FLAT_SONG_KEYS
 
     def _assign_contextual_accidentals(self):
         for ev in self.notes:
@@ -352,32 +347,21 @@ class MidiProject:
     def _compute_staff_spelling_and_key(self):
         if self.key_changes and self.key_changes[0][0] == 0:
             self.song_key = self.key_changes[0][1]
-            self._key_pc, self._key_is_minor = KEY_TO_PC_MODE[self.song_key]
             self.song_key_is_estimated = False
         else:
-            self.song_key, self._key_pc, self._key_is_minor = self._estimate_key_from_notes()
+            self.song_key = self._estimate_key_from_notes()
             self.song_key_is_estimated = self.song_key != "—"
-
-        self.prefer_flats_by_notes = self.song_key in FLAT_SONG_KEYS if self.song_key != "—" else None
         self._assign_contextual_accidentals()
 
-    def _shift_song_key(self, semitones: int):
-        if self.song_key != "—":
-            self._key_pc = (self._key_pc + semitones) % 12
-            root = self.PC_NAMES_SHARP[self._key_pc]
-            self.song_key = f"{root}m" if self._key_is_minor else root
-        if self.key_changes:
-            shifted_changes = []
-            for k_ms, k_name in self.key_changes:
-                if k_name in KEY_TO_PC_MODE:
-                    k_pc, k_min = KEY_TO_PC_MODE[k_name]
-                    nk_pc = (k_pc + semitones) % 12
-                    nk_root = self.PC_NAMES_SHARP[nk_pc]
-                    shifted_changes.append((k_ms, f"{nk_root}m" if k_min else nk_root))
-                else:
-                    shifted_changes.append((k_ms, k_name))
-            self.key_changes = shifted_changes
-        self.prefer_flats_by_notes = self.song_key in FLAT_SONG_KEYS if self.song_key != "—" else None
+    def _set_key_shift(self, semitones: int):
+        # Derive each modulation from the file so even enharmonic spellings
+        # survive a round trip. A partial transpose leaves the score key alone.
+        self._key_shift = semitones % 12
+        self.song_key = music_keys.transpose_key(self._orig_song_key, self._key_shift)
+        self.key_changes = [
+            (ms, music_keys.transpose_key(name, self._key_shift))
+            for ms, name in self._orig_key_changes
+        ]
 
     @classmethod
     def from_file(cls, filepath: str):
@@ -491,7 +475,7 @@ class MidiProject:
                 signatures[tick] = (msg.numerator, msg.denominator)
             elif msg.type == "key_signature":
                 ks_val = getattr(msg, "key", None)
-                if ks_val and ks_val in KEY_TO_PC_MODE:
+                if ks_val and ks_val in self.KEY_TO_PC_MODE:
                     # abs_events is stable in track and message order.
                     if self.key_changes and self.key_changes[-1][0] == current_ms:
                         self.key_changes[-1] = (current_ms, ks_val)
@@ -572,8 +556,6 @@ class MidiProject:
 
         self._orig_key_changes = self.key_changes.copy()
         self._orig_song_key = self.song_key
-        self._orig_key_pc = self._key_pc
-        self._orig_key_is_minor = self._key_is_minor
 
         opening = self.control_position(0)
         for ch, velocities in channel_velocities.items():
@@ -619,22 +601,19 @@ class MidiProject:
         return num, self.tempo_map.tempo_at_ms(ms) * 4 / (den * 1000)
 
     def transpose_tracks(self, semitones: int, target_tracks: set[int] | None = None, record_history: bool = True):
-        if semitones == 0:
+        if semitones == 0 or not any(
+            ev.channel != 9 and (target_tracks is None or ev.track_idx in target_tracks)
+            for ev in self.notes
+        ):
             return
         if record_history:
             # One byte per pitch. Clamping cannot be reversed by subtraction.
-            self.transpose_history.append(TransposeState(
-                bytes(ev.note for ev in self.notes), self.song_key, self._key_pc,
-                self.prefer_flats_by_notes, tuple(self.key_changes),
-            ))
-        affected = set(target_tracks) if target_tracks is not None else None
+            self.transpose_history.append(TransposeState(bytes(ev.note for ev in self.notes), self._key_shift))
         for ev in self.notes:
-            if ev.channel == 9:
-                continue
-            if affected is None or ev.track_idx in affected:
+            if ev.channel != 9 and (target_tracks is None or ev.track_idx in target_tracks):
                 ev.note = max(21, min(108, ev.note + semitones))
-        if affected is None:
-            self._shift_song_key(semitones)
+        if target_tracks is None:
+            self._set_key_shift(self._key_shift + semitones)
         self._assign_contextual_accidentals()
 
     def undo_transpose(self) -> bool:
@@ -643,21 +622,15 @@ class MidiProject:
         state = self.transpose_history.pop()
         for ev, pitch in zip(self.notes, state.pitches, strict=True):
             ev.note = pitch
-        self.song_key = state.song_key
-        self._key_pc = state.key_pc
-        self.prefer_flats_by_notes = state.prefer_flats
-        self.key_changes = list(state.key_changes)
+        self._set_key_shift(state.key_shift)
         self._assign_contextual_accidentals()
         return True
 
     def reset_transpose(self):
         for ev in self.notes:
             ev.note = ev.original_note
-        self.key_changes = self._orig_key_changes.copy()
-        self.song_key = self._orig_song_key
-        self._key_pc = self._orig_key_pc
-        self._key_is_minor = self._orig_key_is_minor
-        self._compute_staff_spelling_and_key()
+        self._set_key_shift(0)
+        self._assign_contextual_accidentals()
         self.transpose_history.clear()
 
 

@@ -15,3 +15,22 @@ KEY_TO_PC_MODE = {
     "Dm": (2, True), "Gm": (7, True), "Cm": (0, True), "Fm": (5, True),
     "Bbm": (10, True), "Ebm": (3, True), "Abm": (8, True)
 }
+
+# Prefer the key signature with fewer signs. With six signs either spelling
+# is possible, so keep the source's sharp/flat orientation.
+_MAJOR = ("C", "Db", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B")
+_MINOR = ("Cm", "C#m", "Dm", "D#m", "Em", "Fm", "F#m", "Gm", "G#m", "Am", "Bbm", "Bm")
+
+
+def key_name(pc: int, minor: bool, prefer_flats: bool = False) -> str:
+    name = (_MINOR if minor else _MAJOR)[pc % 12]
+    if prefer_flats:
+        return {"F#": "Gb", "D#m": "Ebm"}.get(name, name)
+    return name
+
+
+def transpose_key(key: str, semitones: int) -> str:
+    if semitones % 12 == 0 or key not in KEY_TO_PC_MODE:
+        return key
+    pc, minor = KEY_TO_PC_MODE[key]
+    return key_name(pc + semitones, minor, key in FLAT_SONG_KEYS)
