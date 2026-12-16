@@ -121,3 +121,58 @@ class PlaybackTests(unittest.TestCase):
              patch("midi_engine.mido.open_output", return_value=new_port):
             self.assertTrue(self.e.set_output_device("port:new"))
         self.assertEqual(self.commands(), [[0xC5, 45], [0xB5, 7, 30]])
+
+    def test_manual_controls_are_independent_and_reset_at_current_position(self):
+        p = song(program(2), volume(60), note(60), program(5, 50), volume(40),
+                 program(7, 50), volume(80), note(60, 400, velocity=0))
+        self.start(p)
+        self.e.set_track_volume(0, 17)
+        self.tick(50)
+        self.assertEqual((p.channel_programs[5], p.channel_volumes[5]), (5, 17))
+        self.e.set_track_program(0, 9)
+        self.e.seek(200)
+        self.assertEqual((p.channel_programs[5], p.channel_volumes[5]), (9, 17))
+        self.e.reset_track_settings(0)
+        self.assertEqual((p.channel_programs[5], p.channel_volumes[5]), (7, 80))
+        self.e.seek(0)
+        self.e.set_track_program(0, 9)
+        self.tick(100)
+        self.assertEqual((p.channel_programs[5], p.channel_volumes[5]), (9, 80))
+
+    def test_global_program_follows_underlying_file_state(self):
+        self.start(song(program(1), note(60), program(10, 30), volume(45), note(60, 100, velocity=0)))
+        self.tick(0)
+        self.sent.clear()
+        self.e.set_override_program(88)
+        self.tick(40)
+        self.e.set_override_program(None)
+        # D1 reapplies the full channel on both explicit override changes.
+        self.assertEqual(self.commands(), [[0xC5, 88], [0xB5, 7, 100], [0xB5, 7, 45],
+                                           [0xC5, 10], [0xB5, 7, 45]])
+
+    def test_dialog_follows_automation_without_creating_overrides(self):
+        import os
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from main import QApplication, QWidget, TrackSettingsDialog
+
+        app = QApplication.instance() or QApplication([])
+        window = QWidget()
+        window.project = song(note(60), program(22, 50), volume(55), volume(33, 50),
+                              note(60, 100, velocity=0))
+        self.start(window.project)
+        window.engine = self.e
+        window.tr_text = lambda key: key
+        dialog = TrackSettingsDialog(window, 0)
+        dialog.show()
+        app.processEvents()
+        self.tick(50)
+        dialog._sync_midi_controls()
+        self.assertEqual((dialog.inst_combo.currentIndex(), dialog.vol_spin.value()), (22, 55))
+        self.assertFalse(window.project.manual_programs or window.project.manual_volumes)
+        dialog.vol_slider.setValue(10)
+        self.tick(100)
+        dialog._reset_defaults()
+        self.assertEqual(dialog.vol_spin.value(), 33)
+        self.assertFalse(window.project.manual_volumes)
+        dialog.close()
+        window.close()

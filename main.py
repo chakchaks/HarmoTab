@@ -121,7 +121,10 @@ BUILTIN_TRANSLATIONS = {
         "lbl_track_inst": "Інструмент (GM 0–127):",
         "lbl_track_vol": "Гучність MIDI (0–127):",
         "lbl_track_opacity": "Рівень прозорості:",
-        "btn_reset_track_midi": "Скинути до значень з файлу",
+        "btn_reset_track_midi": "Відновити керування з MIDI",
+        "track_sources": "Канал {ch} · Інструмент — {program} · Гучність — {volume}",
+        "track_manual": "вручну",
+        "track_route_hint": "Зміни діють на канали {channels}, зокрема на інших доріжках із цими каналами. Інструмент ударних зберігається.",
         "btn_close": "Закрити",
         "track_gear_tip": "Налаштування доріжки: інструмент, гучність (0–127) та прозорість",
         "track_hint": "Клік — виділити доріжку на канвасі (повторний клік — скинути); Подвійний клік — показати тільки цю доріжку",
@@ -232,7 +235,10 @@ BUILTIN_TRANSLATIONS = {
         "lbl_track_inst": "Instrument (GM 0–127):",
         "lbl_track_vol": "MIDI Volume (0–127):",
         "lbl_track_opacity": "Opacity level:",
-        "btn_reset_track_midi": "Reset to file defaults",
+        "btn_reset_track_midi": "Restore MIDI controls",
+        "track_sources": "Channel {ch} · Instrument — {program} · Volume — {volume}",
+        "track_manual": "manual",
+        "track_route_hint": "Changes affect channels {channels}, including other tracks sharing them. Drum instruments are preserved.",
         "btn_close": "Close",
         "track_gear_tip": "Track settings: instrument, MIDI volume (0–127), and opacity",
         "track_hint": "Single-click: highlight track on canvas (click again to clear); Double-click: solo visible track",
@@ -291,7 +297,11 @@ class TrackSettingsDialog(QDialog):
         form = QFormLayout()
         form.setSpacing(12)
 
-        ch = self.project.track_channels.get(track_idx, 0)
+        ch = self.project.track_channels[track_idx]
+        self.sources = QLabel()
+        self.sources.setToolTip(app_window.tr_text("track_route_hint").format(
+            channels=", ".join(str(c + 1) for c in self.project.track_routes[track_idx])))
+        layout.addWidget(self.sources)
         self.inst_combo = QComboBox()
         if ch == 9:
             self.inst_combo.addItem("Drums (Channel 10)", 0)
@@ -299,19 +309,15 @@ class TrackSettingsDialog(QDialog):
         else:
             for p_idx, p_name in enumerate(GM_INSTRUMENTS):
                 self.inst_combo.addItem(p_name, p_idx)
-            self.inst_combo.setCurrentIndex(self.project.channel_programs[ch])
             self.inst_combo.currentIndexChanged.connect(self._on_inst_changed)
         form.addRow(app_window.tr_text("lbl_track_inst"), self.inst_combo)
 
         vol_row = QHBoxLayout()
-        cur_vol = self.project.channel_volumes[ch]
         self.vol_slider = QSlider(Qt.Orientation.Horizontal)
         self.vol_slider.setRange(0, 127)
-        self.vol_slider.setValue(cur_vol)
 
         self.vol_spin = QSpinBox()
         self.vol_spin.setRange(0, 127)
-        self.vol_spin.setValue(cur_vol)
         self.vol_spin.setFixedWidth(68)
 
         self.vol_slider.valueChanged.connect(self.vol_spin.setValue)
@@ -349,6 +355,19 @@ class TrackSettingsDialog(QDialog):
         btn_row.addWidget(btn_close)
         layout.addLayout(btn_row)
 
+        self._sync_timer = QTimer(self)
+        self._sync_timer.setInterval(100)
+        self._sync_timer.timeout.connect(self._sync_midi_controls)
+        self._sync_midi_controls()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._sync_timer.start()
+
+    def hideEvent(self, event):
+        self._sync_timer.stop()
+        super().hideEvent(event)
+
     def _on_inst_changed(self):
         prog = self.inst_combo.currentData()
         if prog is not None:
@@ -362,15 +381,25 @@ class TrackSettingsDialog(QDialog):
         self.project.track_opacities[self.track_idx] = val / 100.0
         self.app_win.canvas.invalidate_cache()
 
+    def _sync_midi_controls(self):
+        ch = self.project.track_channels[self.track_idx]
+        program, volume, manual_inst, manual_vol = self.engine.channel_settings(ch)
+        tr = self.app_win.tr_text
+        self.sources.setText(tr("track_sources").format(
+            ch=ch + 1, program=tr("track_manual") if manual_inst else "MIDI",
+            volume=tr("track_manual") if manual_vol else "MIDI"))
+        # Display updates must not turn file events into manual edits.
+        with QSignalBlocker(self.inst_combo), QSignalBlocker(self.vol_slider), QSignalBlocker(self.vol_spin):
+            if self.inst_combo.isEnabled() and not self.inst_combo.view().isVisible():
+                self.inst_combo.setCurrentIndex(program)
+            if not self.vol_slider.isSliderDown():
+                self.vol_slider.setValue(volume)
+                if not self.vol_spin.hasFocus() or self.vol_spin.value() != volume:
+                    self.vol_spin.setValue(volume)
+
     def _reset_defaults(self):
         self.engine.reset_track_settings(self.track_idx)
-        ch = self.project.track_channels[self.track_idx]
-        # Updating the representative controls must not overwrite the other channels.
-        with QSignalBlocker(self.inst_combo), QSignalBlocker(self.vol_slider), QSignalBlocker(self.vol_spin):
-            if self.inst_combo.isEnabled():
-                self.inst_combo.setCurrentIndex(self.project.channel_programs[ch])
-            self.vol_slider.setValue(self.project.channel_volumes[ch])
-            self.vol_spin.setValue(self.project.channel_volumes[ch])
+        self._sync_midi_controls()
         self.op_slider.setValue(100)
 
 

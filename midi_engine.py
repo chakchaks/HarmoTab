@@ -230,8 +230,6 @@ class MidiProject:
         self.manual_programs: set[int] = set()
         self.manual_volumes: set[int] = set()
         self._default_volumes: dict[int, int] = {}
-        self.original_programs: dict[int, int] = {}
-        self.original_volumes: dict[int, int] = {}
         self.track_opacities: dict[int, float] = {}
         self.track_colors: dict[int, object] = {}
         self.visible_tracks: set[int] = set()
@@ -642,8 +640,6 @@ class MidiProject:
             self._default_volumes[ch] = (100 if (ch, "volume") in self._control_history
                                          else round(sum(velocities) / len(velocities)))
             self.channel_programs[ch], self.channel_volumes[ch] = self.file_settings(ch, opening)
-        self.original_programs = self.channel_programs.copy()
-        self.original_volumes = self.channel_volumes.copy()
 
         for idx, t_idx in enumerate(sorted(routes)):
             channels = tuple(routes[t_idx])
@@ -1046,6 +1042,13 @@ class ReliableAudioEngine:
             self._fs.cc(ch, 7, val)
         elif self._outport:
             self._send_port(mido.Message("control_change", channel=ch, control=7, value=val))
+
+    def channel_settings(self, ch: int) -> tuple[int, int, bool, bool]:
+        """Read one consistent snapshot for Qt without touching widgets on the worker."""
+        with self._lock:
+            p = self.project
+            return (p.channel_programs[ch], p.channel_volumes[ch],
+                    ch in p.manual_programs, ch in p.manual_volumes)
 
     def set_track_program(self, track_idx: int, program: int):
         with self._lock:
