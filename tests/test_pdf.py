@@ -85,3 +85,10 @@ class PdfTests(unittest.TestCase):
         confirm.assert_called_once()
         self.window._run_paged_export.assert_not_called()
         self.assertEqual(self.path.read_bytes(), b"previous document")
+
+    def test_trailing_rest_does_not_add_an_empty_page(self):
+        self.window.project.notes[0].duration_ms = 8000
+        self.window.project.total_duration_ms = 12000
+        pages = []
+        self.export(lambda page, total: not pages.append((page, total)))
+        self.assertEqual(pages, [(1, 1)])

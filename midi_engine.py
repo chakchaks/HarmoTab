@@ -505,9 +505,6 @@ class MidiProject:
             abs_tick = 0
             for msg in track:
                 abs_tick += msg.time
-                msg_ch = getattr(msg, "channel", None)
-                logical_idx = (msg_ch if (split_by_channel and msg_ch is not None) else raw_t_idx)
-
                 if msg.type == "key_signature":
                     ks_val = getattr(msg, "key", None)
                     if ks_val and raw_file_key is None:
@@ -520,7 +517,7 @@ class MidiProject:
                         except UnicodeDecodeError:
                             t_raw = t_raw.encode("latin-1").decode("cp1251", errors="replace")
                     track_names[raw_t_idx] = t_raw
-                abs_events.append((abs_tick, logical_idx, msg))
+                abs_events.append((abs_tick, raw_t_idx, msg))
 
         abs_events.sort(key=lambda x: x[0])
 
@@ -542,11 +539,13 @@ class MidiProject:
         tempo_points = [(0, 500000)]
         sig_points = [(0, 4, 4)]
 
-        for tick, t_idx, msg in abs_events:
+        track_end_ms = [0.0] * len(mid.tracks)
+        for tick, source, msg in abs_events:
             delta_ticks = tick - last_tick
             if delta_ticks > 0:
                 current_ms += mido.tick2second(delta_ticks, tpb, current_tempo) * 1000.0
                 last_tick = tick
+            track_end_ms[source] = current_ms
 
             if msg.type == "program_change":
                 self._append_control(ChannelEvent(current_ms, msg.channel, "program", msg.program))
@@ -598,26 +597,34 @@ class MidiProject:
                     if clean:
                         raw_lyric_items.append((current_ms, clean, is_nl))
             elif msg.type == "note_on" and msg.velocity > 0:
-                key = (t_idx, msg.channel, msg.note)
+                key = (source, msg.channel, msg.note)
+                t_idx = msg.channel if split_by_channel else source
                 channels = routes.setdefault(t_idx, [])
                 if msg.channel not in channels:
                     channels.append(msg.channel)
                 channel_velocities.setdefault(msg.channel, []).append(msg.velocity)
                 init_raw = channel_pitch_raw.get(msg.channel, 0)
                 init_semi = (init_raw / 8192.0) * channel_bend_range.get(msg.channel, 2.0)
-                ev = NoteEvent(t_idx, msg.channel, msg.note, msg.velocity, current_ms, 250.0)
+                ev = NoteEvent(t_idx, msg.channel, msg.note, msg.velocity, current_ms, 0.0)
                 ev.controls_before = len(self.channel_events)
                 if init_raw:
                     ev.bend_points.append(PitchBendPoint(0.0, init_semi, init_raw))
                 active_notes.setdefault(key, []).append(ev)
                 self.notes.append(ev)
             elif msg.type == "note_off" or (msg.type == "note_on" and msg.velocity == 0):
-                key = (t_idx, msg.channel, msg.note)
+                key = (source, msg.channel, msg.note)
                 if key in active_notes:
                     ev = active_notes[key].pop(0)
                     ev.duration_ms = max(35.0, current_ms - ev.start_ms)
                     if not active_notes[key]:
                         del active_notes[key]
+
+        # A missing release belongs to the source track, even for split UI rows.
+        for (source, _, _), pending in active_notes.items():
+            for ev in pending:
+                remaining = track_end_ms[source] - ev.start_ms
+                ev.duration_ms = max(35.0, remaining)
+                ev.bend_points = [bp for bp in ev.bend_points if bp.offset_ms <= remaining]
 
         for ev in self.notes:
             if not any(abs(bp.semitones) >= 0.15 for bp in ev.bend_points):
@@ -625,7 +632,8 @@ class MidiProject:
         self.lyrics = self._detect_and_decode_lyrics(raw_lyric_items)
         # Only sort chord members by pitch within the same controller boundary.
         self.notes.sort(key=lambda n: (n.start_ms, n.controls_before, n.note))
-        self.total_duration_ms = max((n.start_ms + n.duration_ms for n in self.notes), default=0.0)
+        last_release = max((n.start_ms + n.duration_ms for n in self.notes), default=0.0)
+        self.total_duration_ms = max(current_ms, last_release)
 
         self._compute_staff_spelling_and_key(raw_file_key)
 

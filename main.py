@@ -1847,7 +1847,7 @@ class HarmoTabApp(QMainWindow):
             self._start_engine_immediately()
 
     def toggle_play(self):
-        if not self.project.notes:
+        if not self.project.notes and not self.project.lyrics:
             return
 
         if self._count_in_active:
@@ -1956,7 +1956,11 @@ class HarmoTabApp(QMainWindow):
             self.canvas.update()
             return
 
-        if raw_ms >= self.project.total_duration_ms + 400:
+        latency = self.audio_latency_ms * self.engine.speed
+        end_ms = self.project.total_duration_ms
+        if self.project.lyrics:
+            end_ms = max(end_ms, self.project.lyrics[-1].ms + latency)
+        if raw_ms >= end_ms + 400:
             if self.btn_loop.isChecked():
                 self.engine.seek(0.0)
                 self.canvas.playhead_ms = 0.0
@@ -1969,7 +1973,7 @@ class HarmoTabApp(QMainWindow):
             return
 
         floor_ms = self.canvas.loop_start_ms if has_loop else 0.0
-        current_ms = max(floor_ms, raw_ms - (self.audio_latency_ms * self.engine.speed))
+        current_ms = min(self.project.total_duration_ms, max(floor_ms, raw_ms - latency))
 
         self.canvas.playhead_ms = current_ms
         self.karaoke_bar.set_time_ms(current_ms)

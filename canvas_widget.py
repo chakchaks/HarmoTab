@@ -924,7 +924,7 @@ class ModernTabCanvas(QWidget):
             max_d = min(self.MAX_DIATONIC, mid + 6)
 
         last_note_ms = max(n.start_ms + n.duration_ms for n in visible_notes)
-        active_measures = [m for m in self.project.measures if m.ms <= last_note_ms + 500.0]
+        active_measures = [m for m in self.project.measures if m.ms < last_note_ms - 1e-6]
         if not active_measures:
             active_measures = self.project.measures
 
