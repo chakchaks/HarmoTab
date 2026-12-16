@@ -157,3 +157,24 @@ class TimingWindowTests(unittest.TestCase):
             del writer
         self.assertEqual([(c.kwargs["start_ms"], c.kwargs["end_ms"]) for c in draw.call_args_list],
                          [(0, 10_000), (10_000, 13_000)])
+
+    def test_long_midi_scroll_round_trip_and_return_to_normal_scale(self):
+        w = self.window
+        midi = mido.MidiFile(type=0, ticks_per_beat=480)
+        midi.add_track().extend([mido.MetaMessage("set_tempo", tempo=16_000_000),
+                                 mido.MetaMessage("time_signature", numerator=128, denominator=1),
+                                 mido.MetaMessage("end_of_track", time=72_000_000)])
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "long.mid"
+            midi.save(path)
+            w.load_midi_path(str(path))
+        self.assertEqual(w.project.total_duration_ms, 2_400_000_000)
+        w.hbar.setValue(w.hbar.maximum())
+        end = w.project.total_duration_ms + 500 - w.canvas.get_visible_duration_ms() * 0.5
+        self.assertAlmostEqual(w.canvas.view_start_ms, end, delta=1)
+        w.hbar.setValue(w.hbar.maximum() // 2)
+        self.assertAlmostEqual(w.canvas.view_start_ms, end / 2, delta=2)
+        w.project.total_duration_ms = 60_000
+        w.rewind_to_start()
+        w.hbar.setValue(1234)
+        self.assertEqual(w.canvas.view_start_ms, 1234)

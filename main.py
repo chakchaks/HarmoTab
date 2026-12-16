@@ -794,15 +794,15 @@ class HarmoTabApp(QMainWindow):
         vis_ms = self.canvas.get_visible_duration_ms()
         max_h_ms = max(0, int(total_ms - vis_ms * 0.5))
 
-        self.hbar.blockSignals(True)
-        if self.hbar.maximum() != max_h_ms:
-            self.hbar.setRange(0, max_h_ms)
-            self.hbar.setPageStep(max(100, int(vis_ms * 0.85)))
-            self.hbar.setSingleStep(max(50, int(vis_ms * 0.1)))
-        new_h_val = int(round(self.canvas.view_start_ms))
-        if self.hbar.value() != new_h_val:
-            self.hbar.setValue(new_h_val)
-        self.hbar.blockSignals(False)
+        # Qt scrollbars use signed 32-bit integers. Keep song time in ms.
+        maximum = min(max_h_ms, 2**31 - 1)
+        scale = max_h_ms / maximum if maximum else 1.0
+        self._hbar_ms_per_unit = scale
+        with QSignalBlocker(self.hbar):
+            self.hbar.setRange(0, maximum)
+            self.hbar.setPageStep(max(1, int(max(100, vis_ms * 0.85) / scale)))
+            self.hbar.setSingleStep(max(1, int(max(50, vis_ms * 0.1) / scale)))
+            self.hbar.setValue(min(maximum, round(self.canvas.view_start_ms / scale)))
 
         total_h = self.canvas.get_total_content_height()
         vis_h = max(100, self.canvas.height())
@@ -827,8 +827,9 @@ class HarmoTabApp(QMainWindow):
                 self.minimap.update()
 
     def _on_hbar_moved(self, val: int):
-        if abs(float(val) - self.canvas.view_start_ms) >= 1.0:
-            self.canvas.set_view_start_ms(float(val))
+        target_ms = val * self._hbar_ms_per_unit
+        if abs(target_ms - self.canvas.view_start_ms) >= 1.0:
+            self.canvas.set_view_start_ms(target_ms)
             self.minimap.update()
 
     def _on_vbar_moved(self, val: int):
@@ -1388,6 +1389,7 @@ class HarmoTabApp(QMainWindow):
         self.karaoke_bar = KaraokeBarWidget(self.project)
         self.karaoke_bar.setVisible(False)
 
+        self._hbar_ms_per_unit = 1.0
         self.hbar = QScrollBar(Qt.Orientation.Horizontal)
         self.hbar.setObjectName("StudioHBar")
         self.hbar.setFocusPolicy(Qt.FocusPolicy.NoFocus)

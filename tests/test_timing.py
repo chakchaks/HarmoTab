@@ -207,3 +207,30 @@ class TimelineIntegrationTests(unittest.TestCase):
                 self.assertEqual(p.channel_bends[0], [(2000, 2048)])
                 self.assertEqual(p.total_duration_ms, 3125)
                 self.assertEqual(p.count_in_at_ms(2750), (6, 125))
+
+
+class TimingAuditTests(unittest.TestCase):
+    def test_fraction_oracle_for_odd_ppq_and_changing_tempo(self):
+        from fractions import Fraction
+
+        for ppq in (7, 101, 480, 32767):
+            with self.subTest(ppq=ppq):
+                p = song(meter(7, 16),
+                         mido.MetaMessage("set_tempo", tempo=333_333, time=1),
+                         mido.MetaMessage("set_tempo", tempo=777_777, time=ppq),
+                         meter(5, 8, time=ppq), ppq=ppq)
+
+                def expected(tick):
+                    # Integrate three fixed segments independently using rational arithmetic.
+                    elapsed = (min(tick, 1) * 500_000
+                               + min(max(tick - 1, 0), ppq) * 333_333
+                               + max(tick - 1 - ppq, 0) * 777_777)
+                    return float(elapsed / (1000 * ppq))
+
+                change = 2 * ppq + 1
+                ticks = [Fraction(i * ppq, 4) for i in range(11) if i * ppq < 4 * change]
+                ticks += [change + Fraction(i * ppq, 2) for i in range(5)]
+                beats = [ms for bar in p.measures[:3] for ms in bar.beat_ms]
+                self.assertEqual(beats, [expected(tick) for tick in ticks])
+                for tick, ms in zip(ticks, beats):
+                    self.assertAlmostEqual(p.tempo_map.ms_to_tick(ms), float(tick))
