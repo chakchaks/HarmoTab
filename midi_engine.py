@@ -7,6 +7,7 @@ import bisect
 from collections.abc import Iterable
 from dataclasses import dataclass
 from operator import itemgetter
+from typing import Literal
 
 import mido
 
@@ -142,12 +143,21 @@ class PitchBendPoint:
         self.raw_pitch = raw_pitch
 
 
+@dataclass(frozen=True, slots=True)
+class ChannelEvent:
+    ms: float
+    channel: int
+    kind: Literal["program", "volume"]
+    value: int
+
+
 class NoteEvent:
     def __init__(self, track_idx: int, channel: int, note: int, velocity: int, start_ms: float, duration_ms: float):
         self.track_idx = track_idx
         self.channel = channel
         self.note = note
         self.original_note = note
+        self.controls_before = 0
         self.velocity = velocity
         self.start_ms = start_ms
         self.duration_ms = duration_ms
@@ -213,8 +223,11 @@ class MidiProject:
         self.track_routes: dict[int, tuple[int, ...]] = {}
         # Playback uses the channel wheel, including motion below the visual threshold.
         self.channel_bends: dict[int, list[tuple[float, int]]] = {}
+        self.channel_events: list[ChannelEvent] = []
+        self._control_history: dict[tuple[int, str], list[tuple[int, int]]] = {}
         self.channel_programs: dict[int, int] = {}
         self.channel_volumes: dict[int, int] = {}
+        self._default_volumes: dict[int, int] = {}
         self.original_programs: dict[int, int] = {}
         self.original_volumes: dict[int, int] = {}
         self.track_opacities: dict[int, float] = {}
@@ -441,6 +454,20 @@ class MidiProject:
     def load_file(self, filepath: str):
         self.replace_with(self.from_file(filepath))
 
+    def _append_control(self, event: ChannelEvent):
+        history = self._control_history.setdefault((event.channel, event.kind), [])
+        history.append((len(self.channel_events), event.value))
+        self.channel_events.append(event)
+
+    def file_settings(self, channel: int, count: int) -> tuple[int, int]:
+        """File state after exactly count commands, including partial ticks."""
+        def latest(kind: str, default: int) -> int:
+            history = self._control_history.get((channel, kind), ())
+            pos = bisect.bisect_left(history, (count,))
+            return history[pos - 1][1] if pos else default
+
+        return latest("program", 0), latest("volume", self._default_volumes[channel])
+
     def _parse_midi(self, mid: mido.MidiFile):
         from PyQt6.QtGui import QColor
 
@@ -502,7 +529,7 @@ class MidiProject:
         data_msb: dict[int, int] = {ch: 2 for ch in range(16)}
         data_lsb: dict[int, int] = {ch: 0 for ch in range(16)}
 
-        active_notes: dict[tuple[int, int, int], list[tuple[float, int, list[PitchBendPoint]]]] = {}
+        active_notes: dict[tuple[int, int, int], list[NoteEvent]] = {}
         raw_lyric_items: list[tuple[float, str, bool]] = []
 
         tempo_points = [(0, 500000)]
@@ -515,7 +542,7 @@ class MidiProject:
                 last_tick = tick
 
             if msg.type == "program_change":
-                self.channel_programs.setdefault(msg.channel, msg.program)
+                self._append_control(ChannelEvent(current_ms, msg.channel, "program", msg.program))
             elif msg.type == "set_tempo":
                 if msg.tempo <= 0:
                     raise ValueError("Invalid MIDI tempo")
@@ -535,7 +562,7 @@ class MidiProject:
             elif msg.type == "control_change":
                 ch = msg.channel
                 if msg.control == 7:
-                    self.channel_volumes.setdefault(ch, msg.value)
+                    self._append_control(ChannelEvent(current_ms, ch, "volume", msg.value))
                 elif msg.control == 101:
                     rpn_msb[ch] = msg.value
                 elif msg.control == 100:
@@ -554,8 +581,8 @@ class MidiProject:
                 semi = (raw_val / 8192.0) * channel_bend_range.get(ch, 2.0)
                 for (_, a_ch, _), note_stack in active_notes.items():
                     if a_ch == ch:
-                        for n_start_ms, _, b_list in note_stack:
-                            b_list.append(PitchBendPoint(max(0.0, current_ms - n_start_ms), semi, raw_val))
+                        for ev in note_stack:
+                            ev.bend_points.append(PitchBendPoint(current_ms - ev.start_ms, semi, raw_val))
             elif msg.type in ("lyrics", "text"):
                 txt = getattr(msg, "text", "")
                 if txt and not txt.startswith("@"):
@@ -571,29 +598,26 @@ class MidiProject:
                 channel_velocities.setdefault(msg.channel, []).append(msg.velocity)
                 init_raw = channel_pitch_raw.get(msg.channel, 0)
                 init_semi = (init_raw / 8192.0) * channel_bend_range.get(msg.channel, 2.0)
-                b_list = [PitchBendPoint(0.0, init_semi, init_raw)] if init_raw != 0 else []
-                active_notes.setdefault(key, []).append((current_ms, msg.velocity, b_list))
+                ev = NoteEvent(t_idx, msg.channel, msg.note, msg.velocity, current_ms, 250.0)
+                ev.controls_before = len(self.channel_events)
+                if init_raw:
+                    ev.bend_points.append(PitchBendPoint(0.0, init_semi, init_raw))
+                active_notes.setdefault(key, []).append(ev)
+                self.notes.append(ev)
             elif msg.type == "note_off" or (msg.type == "note_on" and msg.velocity == 0):
                 key = (t_idx, msg.channel, msg.note)
-                if key in active_notes and active_notes[key]:
-                    start_ms, vel, b_list = active_notes[key].pop(0)
+                if key in active_notes:
+                    ev = active_notes[key].pop(0)
+                    ev.duration_ms = max(35.0, current_ms - ev.start_ms)
                     if not active_notes[key]:
                         del active_notes[key]
-                    dur = max(35.0, current_ms - start_ms)
-                    ev = NoteEvent(t_idx, msg.channel, msg.note, vel, start_ms, dur)
-                    if any(abs(bp.semitones) >= 0.15 for bp in b_list):
-                        ev.bend_points = b_list
-                    self.notes.append(ev)
 
-        for (t_idx, ch, note), starts in active_notes.items():
-            for start_ms, vel, b_list in starts:
-                ev = NoteEvent(t_idx, ch, note, vel, start_ms, 250.0)
-                if any(abs(bp.semitones) >= 0.15 for bp in b_list):
-                    ev.bend_points = b_list
-                self.notes.append(ev)
-
+        for ev in self.notes:
+            if not any(abs(bp.semitones) >= 0.15 for bp in ev.bend_points):
+                ev.bend_points.clear()
         self.lyrics = self._detect_and_decode_lyrics(raw_lyric_items)
-        self.notes.sort(key=lambda n: (n.start_ms, n.note))
+        # Only sort chord members by pitch within the same controller boundary.
+        self.notes.sort(key=lambda n: (n.start_ms, n.controls_before, n.note))
         self.total_duration_ms = max((n.start_ms + n.duration_ms for n in self.notes), default=0.0)
 
         self._compute_staff_spelling_and_key(raw_file_key)
@@ -603,9 +627,14 @@ class MidiProject:
         self._orig_key_pc = self._key_pc
         self._orig_key_is_minor = self._key_is_minor
 
+        opening = bisect.bisect_right(self.channel_events, 0, key=lambda event: event.ms)
+        if self.notes:
+            opening = min(opening, self.notes[0].controls_before)
         for ch, velocities in channel_velocities.items():
-            self.channel_programs.setdefault(ch, 0)
-            self.channel_volumes.setdefault(ch, round(sum(velocities) / len(velocities)))
+            # Retain D1's velocity estimate only for channels without any CC7.
+            self._default_volumes[ch] = (100 if (ch, "volume") in self._control_history
+                                         else round(sum(velocities) / len(velocities)))
+            self.channel_programs[ch], self.channel_volumes[ch] = self.file_settings(ch, opening)
         self.original_programs = self.channel_programs.copy()
         self.original_volumes = self.channel_volumes.copy()
 
