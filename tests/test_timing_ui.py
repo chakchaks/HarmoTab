@@ -246,3 +246,22 @@ class TimingWindowTests(unittest.TestCase):
                     if printing:
                         labels = [c.args[-1] for c in recorder.drawText.call_args_list]
                         self.assertNotIn(f"{w.canvas.bar_label_prefix} {5 if start == 0 else 6}", labels)
+
+    def test_bend_preserves_time_and_pitch_across_page_break(self):
+        from midi_engine import NoteEvent, PitchBendPoint
+
+        note = NoteEvent(0, 0, 60, 80, 9500, 1000)
+        note.bend_points = [PitchBendPoint(300, 1, 4096), PitchBendPoint(700, 0, 0)]
+
+        def bounds(start, end):
+            return self.window.canvas._build_bent_note_path(
+                note, start, end, 0, 0.1, 50, 10, 16
+            ).boundingRect()
+
+        first, second = bounds(0, 10000), bounds(10000, 13000)
+        self.assertEqual((first.left(), first.right()), (950, 1000))
+        self.assertEqual((second.left(), second.right()), (0, 50))
+        held = bounds(9800, 10200)
+        self.assertEqual((held.width(), held.height()), (40, 10))
+        self.assertAlmostEqual(held.center().y(), 50 - 16 * 0.58)
+        self.assertEqual(bounds(10200, 10500).center().y(), 50)

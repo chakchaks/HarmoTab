@@ -396,20 +396,28 @@ class ModernTabCanvas(QWidget):
         row_height: float
     ) -> QPainterPath:
         semi_to_px = row_height * 0.58
-        pts: list[tuple[float, float]] = [(0.0, 0.0)]
+        left = max(start_ms, ev.start_ms)
+        right = min(end_ms, ev.start_ms + ev.duration_ms)
+        if right <= left:
+            return QPainterPath()
+
+        # Pitch is held between wheel events, including across a page boundary.
+        pts = [(left, 0.0)]
         for bp in ev.bend_points:
-            t_ms = max(0.0, min(ev.duration_ms, bp.offset_ms))
-            pts.append((t_ms, bp.semitones))
-        pts.append((ev.duration_ms, pts[-1][1]))
+            at_ms = ev.start_ms + bp.offset_ms
+            if at_ms >= right:
+                break
+            if at_ms <= left:
+                pts[0] = (left, bp.semitones)
+            else:
+                pts.append((at_ms, bp.semitones))
+        pts.append((right, pts[-1][1]))
 
         top_poly = []
         bot_poly = []
         half_h = box_h * 0.5
 
-        for idx, (t_ms, semi) in enumerate(pts):
-            abs_ms = ev.start_ms + t_ms
-            if abs_ms < start_ms or abs_ms > end_ms:
-                continue
+        for idx, (abs_ms, semi) in enumerate(pts):
             px = left_pad + (abs_ms - start_ms) * px_per_ms
             cy = base_y_center - semi * semi_to_px
             if idx > 0:
@@ -419,15 +427,6 @@ class ModernTabCanvas(QWidget):
                 bot_poly.append((px, prev_cy + half_h))
             top_poly.append((px, cy - half_h))
             bot_poly.append((px, cy + half_h))
-
-        if len(top_poly) < 2:
-            vis_s = max(ev.start_ms, start_ms)
-            vis_e = min(ev.start_ms + ev.duration_ms, end_ms)
-            x1 = left_pad + (vis_s - start_ms) * px_per_ms
-            x2 = max(x1 + 4.0, left_pad + (vis_e - start_ms) * px_per_ms)
-            p = QPainterPath()
-            p.addRoundedRect(QRectF(x1, base_y_center - half_h, x2 - x1, box_h), 2.5, 2.5)
-            return p
 
         path = QPainterPath()
         path.moveTo(top_poly[0][0], top_poly[0][1])
