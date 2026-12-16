@@ -141,6 +141,20 @@ class TimingWindowTests(unittest.TestCase):
         for key, color in choices.items():
             self.assertEqual(w.canvas.theme[key], color)
 
+    def test_reopening_output_list_finds_reconnected_port_without_switching(self):
+        w = self.window
+        combo = w.midi_out_combo
+        w.engine.output_id = "none"
+        outputs = [("port:new", "New keyboard"), ("none", "(No MIDI Output)")]
+        with patch.object(w.engine, "get_available_outputs", return_value=outputs), \
+             patch.object(w.engine, "set_output_device") as switch, \
+             patch("main.QComboBox.showPopup"):
+            combo.showPopup()
+            self.assertEqual(combo.currentData(), "none")
+            switch.assert_not_called()
+            combo.setCurrentIndex(combo.findData("port:new"))
+            switch.assert_called_once_with("port:new")
+
     def test_screen_and_print_use_actual_beat_positions(self):
         from PyQt6.QtCore import QRectF
         from PyQt6.QtGui import QImage, QPainter

@@ -251,6 +251,14 @@ BUILTIN_TRANSLATIONS = {
 }
 
 
+class MidiOutputComboBox(QComboBox):
+    about_to_open = pyqtSignal()
+
+    def showPopup(self):
+        self.about_to_open.emit()
+        super().showPopup()
+
+
 class ResettableSlider(QSlider):
     """Слайдер, який при подвійному кліку миші скидається на значення за замовчуванням."""
     double_clicked = pyqtSignal()
@@ -1131,11 +1139,12 @@ class HarmoTabApp(QMainWindow):
 
         self.lbl_midi_out = QLabel()
         tb_view.addWidget(self.lbl_midi_out)
-        self.midi_out_combo = QComboBox()
+        self.midi_out_combo = MidiOutputComboBox()
         self.midi_out_combo.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.midi_out_combo.setMinimumWidth(155)
         self.midi_out_combo.setMaximumWidth(230)
         self._populate_midi_out_combo()
+        self.midi_out_combo.about_to_open.connect(self._populate_midi_out_combo)
         self.midi_out_combo.currentIndexChanged.connect(self.on_midi_out_changed)
         tb_view.addWidget(self.midi_out_combo)
 

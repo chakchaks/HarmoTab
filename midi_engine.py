@@ -658,8 +658,6 @@ class ReliableAudioEngine:
         self._stop_flag = False
         self._outport = None
         self._fs = None
-        self._fs_available = False
-        self._sf_path: str | None = None
         self.output_id = "auto"
         self.output_label = "Auto"
         self._note_starts: list[float] = []
@@ -739,25 +737,29 @@ class ReliableAudioEngine:
                 for ch in range(16):
                     fs.program_select(ch, sfid, 128 if ch == 9 else 0, 0)
                 self._fs = fs
-                self._sf_path = sf_path
-                self._fs_available = True
                 return True
             except Exception:
                 continue
             finally:
                 if fs is not None and self._fs is not fs:
-                    fs.delete()
+                    self._delete_synth(fs)
         return False
+
+    @staticmethod
+    def _delete_synth(fs):
+        try:
+            fs.delete()
+        except Exception as exc:
+            logging.warning("Failed to release FluidSynth: %s", exc)
 
     def _close_outputs(self):
         self._all_notes_off()
-        if self._fs:
-            try:
-                self._fs.delete()
-            except Exception:
-                pass
+        if self._fs is not None:
+            self._delete_synth(self._fs)
             self._fs = None
         self._close_port()
+        self.output_id = "none"
+        self.output_label = "(No MIDI Output)"
 
     def _close_port(self):
         port, self._outport = self._outport, None
@@ -816,30 +818,42 @@ class ReliableAudioEngine:
         for ch in sorted({ch for route in self.project.track_routes.values() for ch in route}):
             self._apply_channel_locked(ch)
 
+    @staticmethod
+    def _midi_outputs() -> list[tuple[str, str]]:
+        """Keep both drivers as candidates even if their display names match."""
+        outputs = []
+        try:
+            outputs.extend((f"winmm:{idx}:{name}", name) for idx, name in _enum_winmm_outputs())
+        except OSError as exc:
+            logging.warning("Cannot list WinMM outputs: %s", exc)
+        try:
+            outputs.extend((f"port:{name}", name) for name in mido.get_output_names())
+        except Exception as exc:
+            logging.debug("Cannot list MIDI outputs: %s", exc)
+        return outputs
+
     def get_available_outputs(self) -> list[tuple[str, str]]:
         outputs: list[tuple[str, str]] = []
-        seen_names: set[str] = set()
-        if self._fs_available or self._find_soundfont() is not None:
+        if self._fs is not None or self._find_soundfont() is not None:
             try:
                 import fluidsynth  # noqa: F401
                 outputs.append(("fluidsynth", "FluidSynth (Built-in SF2)"))
             except Exception:
                 pass
 
-        if sys.platform == "win32":
-            for dev_id, pname in _enum_winmm_outputs():
-                outputs.append((f"winmm:{dev_id}:{pname}", pname))
-                seen_names.add(pname.lower())
-
-        try:
-            for pname in mido.get_output_names():
-                if pname.lower() not in seen_names:
-                    outputs.append((f"port:{pname}", pname))
-                    seen_names.add(pname.lower())
-        except Exception:
-            pass
-
-        if not outputs or self.output_id == "none":
+        with self._lock:
+            current = (self.output_id, self.output_label)
+        ports = self._midi_outputs()
+        # Exclusive drivers can hide a port while this process has it open.
+        if current[0].startswith(("port:", "winmm:")) and current not in ports:
+            ports.append(current)
+        seen = set()
+        for device_id, name in ports:
+            if device_id.startswith("port:") and name.lower() in seen and device_id != current[0]:
+                continue
+            outputs.append((device_id, name))
+            seen.add(name.lower())
+        if not outputs or current[0] == "none":
             outputs.append(("none", "(No MIDI Output)"))
         return outputs
 
@@ -864,50 +878,35 @@ class ReliableAudioEngine:
             self._apply_all_tracks_locked()
             return True
 
-        if device_id.startswith("winmm:") and sys.platform == "win32":
-            parts = device_id.split(":", 2)
+        if device_id == "none":
+            return False
+
+        # A Windows port number can be reassigned when a device is unplugged.
+        saved_name = device_id.split(":", 2)[-1] if device_id.startswith("winmm:") else None
+
+        def priority(port):
+            candidate, name = port
+            if candidate == device_id:
+                return 0
+            if candidate.startswith("winmm:") and name == saved_name:
+                return 1
+            return 2 if candidate.startswith("port:") else 3
+
+        for candidate, name in sorted(self._midi_outputs(), key=priority):
             try:
-                w_id = int(parts[1])
-                w_name = parts[2] if len(parts) > 2 else f"Windows MIDI {w_id}"
-                self._outport = _WinMMOutput(w_id, w_name)
-                self.output_id = device_id
-                self.output_label = w_name
-                self._apply_all_tracks_locked()
-                return self._outport is not None
-            except Exception:
-                self._close_port()
-
-        target_port = device_id[5:] if device_id.startswith("port:") else None
-        try:
-            ports = mido.get_output_names()
-            chosen = None
-            if target_port and target_port in ports:
-                chosen = target_port
-            elif ports:
-                chosen = ports[0]
-            if chosen:
-                self._outport = mido.open_output(chosen)
-                self.output_id = f"port:{chosen}"
-                self.output_label = chosen
-                self._apply_all_tracks_locked()
-                return self._outport is not None
-        except Exception:
-            self._close_port()
-
-        if sys.platform == "win32":
-            for dev_id, pname in _enum_winmm_outputs():
-                try:
-                    self._outport = _WinMMOutput(dev_id, pname)
-                    self.output_id = f"winmm:{dev_id}:{pname}"
-                    self.output_label = pname
-                    self._apply_all_tracks_locked()
-                    if self._outport is not None:
-                        return True
-                except Exception:
-                    self._close_port()
-
-        self.output_id = "none"
-        self.output_label = "(No MIDI Output)"
+                if candidate.startswith("winmm:"):
+                    self._outport = _WinMMOutput(int(candidate.split(":", 2)[1]), name)
+                else:
+                    self._outport = mido.open_output(name)
+            except Exception as exc:
+                logging.warning("Cannot open MIDI output %s: %s", name, exc)
+                continue
+            self._apply_all_tracks_locked()
+            # A device can disconnect during the first program or volume command.
+            if self._outport is not None:
+                self.output_id = candidate
+                self.output_label = name
+                return True
         return False
 
     def _init_backend(self):
