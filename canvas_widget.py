@@ -216,7 +216,8 @@ class ModernTabCanvas(QWidget):
             "draw": QColor("#3498DB"),
             "draw_bend": QColor("#9B59B6"),
             "blow_bend": QColor("#E67E22"),
-            "slide": QColor("#1ABC9C"),
+            "blow_slide": QColor("#1ABC9C"),
+            "draw_slide": QColor("#CF3F67"),
             "out_of_range": QColor("#545B66"),
             "text": QColor("#FFFFFF"),
             "playhead": QColor("#FF4757")

@@ -43,7 +43,7 @@ def _chromatic_solo(lowest: int) -> dict[int, tuple[str, str]]:
         ("+", 2), ("-", 2), ("-<", 2),
         ("+", 3), ("+<", 3), ("-", 3), ("-<", 3), ("-", 4),
     )
-    actions = {"+": "blow", "-": "draw", "+<": "slide", "-<": "slide"}
+    actions = {"+": "blow", "-": "draw", "+<": "blow_slide", "-<": "draw_slide"}
     layout = {}
     for pitch in range(lowest, 36):
         group, degree = divmod(pitch, 12)
@@ -52,9 +52,8 @@ def _chromatic_solo(lowest: int) -> dict[int, tuple[str, str]]:
         layout[pitch] = (prefix + number, actions[prefix])
 
     # The high D is played on the final draw with the slide in.
-    layout[36] = ("+12", "blow")
-    layout[37] = ("+<12", "slide")
-    layout[38] = ("-<12", "slide")
+    for pitch, prefix in enumerate(("+", "+<", "-<"), start=36):
+        layout[pitch] = (prefix + "12", actions[prefix])
     return layout
 
 

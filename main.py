@@ -92,7 +92,8 @@ BUILTIN_TRANSLATIONS = {
         "theme_blow": "Дія: Видих (+)",
         "theme_draw": "Дія: Вдих (-)",
         "theme_bend": "Дія: Бенд (')",
-        "theme_slide": "Дія: Слайдер (<)",
+        "theme_blow_slide": "Дія: Видих зі слайдером (+<)",
+        "theme_draw_slide": "Дія: Вдих зі слайдером (-<)",
         "theme_playhead": "Курсор часу",
         "preset_dark": "Пресет: Темна студія",
         "preset_classic": "Пресет: Світлий класичний",
@@ -206,7 +207,8 @@ BUILTIN_TRANSLATIONS = {
         "theme_blow": "Action: Blow (+)",
         "theme_draw": "Action: Draw (-)",
         "theme_bend": "Action: Bend (')",
-        "theme_slide": "Action: Slide (<)",
+        "theme_blow_slide": "Action: Blow with slide (+<)",
+        "theme_draw_slide": "Action: Draw with slide (-<)",
         "theme_playhead": "Playhead cursor",
         "preset_dark": "Preset: Dark Studio",
         "preset_classic": "Preset: Light Classic",
@@ -1301,7 +1303,8 @@ class HarmoTabApp(QMainWindow):
             ("theme_blow", "blow"),
             ("theme_draw", "draw"),
             ("theme_bend", "draw_bend"),
-            ("theme_slide", "slide"),
+            ("theme_blow_slide", "blow_slide"),
+            ("theme_draw_slide", "draw_slide"),
             ("theme_playhead", "playhead"),
         ]
         for tr_key, theme_key in color_items:
@@ -1602,6 +1605,14 @@ class HarmoTabApp(QMainWindow):
         self.btn_count_in.setChecked(s.value("count_in_enabled", False, type=bool))
         self.btn_metronome.setChecked(s.value("metronome_enabled", False, type=bool))
         self.btn_toggle_tracks.setChecked(s.value("tracks_visible", True, type=bool))
+
+        # Older profiles shared one slide color. Keep it for blows on upgrade.
+        if not s.contains("theme/blow_slide"):
+            previous = QColor(s.value("theme/slide", "", type=str))
+            if previous.isValid():
+                if previous == self.canvas.theme["draw_slide"]:
+                    self.canvas.theme["draw_slide"] = self.canvas.theme["blow_slide"]
+                self.canvas.theme["blow_slide"] = previous
 
         for k in list(self.canvas.theme.keys()):
             hex_val = s.value(f"theme/{k}", type=str)

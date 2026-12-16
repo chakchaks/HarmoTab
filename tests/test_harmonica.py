@@ -20,7 +20,8 @@ class SoloTests(unittest.TestCase):
                                          ["+•3", "+<•3", "-•3", "-<•3", "-•4"])
                     self.assertEqual([tab(n)["label"] for n in (60, 61, 72, 84)], ["+1", "+<1", "+5", "+9"])
                     self.assertEqual([(tab(n)["label"], tab(n)["action"]) for n in range(95, 99)],
-                                     [("-12", "draw"), ("+12", "blow"), ("+<12", "slide"), ("-<12", "slide")])
+                                     [("-12", "draw"), ("+12", "blow"),
+                                      ("+<12", "blow_slide"), ("-<12", "draw_slide")])
                     self.assertFalse(tab(99)["playable"])
 
     def test_tremolo_has_three_complete_octaves(self):
@@ -97,7 +98,7 @@ class LayoutMatrixTests(unittest.TestCase):
                         seen[label] = pitch
                         action = {"+": "blow", "-": "draw"}[label[0]]
                         if "<" in label:
-                            action = "slide"
+                            action += "_slide"
                         elif label.endswith(("'", "*")):
                             action += "_bend"
                         self.assertEqual(tab["action"], action)

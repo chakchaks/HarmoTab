@@ -120,6 +120,27 @@ class TimingWindowTests(unittest.TestCase):
         self.assertEqual([(args[0].type, args[0].note) for args, _ in engine._outport.send.call_args_list],
                          [("note_on", 76), ("note_off", 76), ("note_on", 77), ("note_off", 77)])
 
+    def test_slide_theme_upgrade_and_independent_choices(self):
+        from PyQt6.QtGui import QColor
+
+        w = self.window
+        # Even an old custom color matching the new draw default must stay distinct.
+        previous = w.canvas.theme["draw_slide"]
+        w.settings.setValue("theme/slide", previous.name())
+        w.load_settings()
+        self.assertEqual(w.canvas.theme["blow_slide"], previous)
+        self.assertNotEqual(w.canvas.theme["draw_slide"], previous)
+
+        choices = {"blow_slide": QColor("#117788"), "draw_slide": QColor("#993344")}
+        for key, color in choices.items():
+            with patch("main.QColorDialog.getColor", return_value=color):
+                w.theme_actions[f"theme_{key}"].trigger()
+        w.save_settings()
+        w.canvas.theme.update(dict.fromkeys(choices, QColor("#000000")))
+        w.load_settings()
+        for key, color in choices.items():
+            self.assertEqual(w.canvas.theme[key], color)
+
     def test_screen_and_print_use_actual_beat_positions(self):
         from PyQt6.QtCore import QRectF
         from PyQt6.QtGui import QImage, QPainter

@@ -83,6 +83,36 @@ class PdfTests(unittest.TestCase):
                 self.assertIn("-<12", labels[False])
                 self.assertIn("-<12", labels[True])
 
+    def test_slide_colors_by_breath_on_screen_and_in_print(self):
+        from PyQt6.QtCore import QRectF
+        from PyQt6.QtGui import QColor, QImage, QPainter
+
+        canvas = self.window.canvas
+        canvas.harp_type = "Chromatic (14 holes, Solo)"
+        # +<3, -<3, +<5, -<5 on one track. Sample the fill to the right of each label.
+        canvas.project.notes = [NoteEvent(0, 0, pitch, 90, i * 500, 450)
+                                for i, pitch in enumerate((68, 70, 73, 75))]
+        track = canvas.project.track_colors[0] = QColor("#123456")
+        blow, draw = canvas.theme["blow_slide"], canvas.theme["draw_slide"]
+        self.assertNotEqual(blow, draw)
+        image = QImage(920, 400, QImage.Format.Format_ARGB32)
+        for mode, expected in (("action", [blow, draw] * 2), ("track", [track] * 4)):
+            canvas.color_mode = mode
+            for display in ("holes", "notes"):
+                canvas.tab_display_mode = display
+                for printing in (False, True):
+                    with self.subTest(mode=mode, display=display, printing=printing):
+                        painter = QPainter(image)
+                        try:
+                            canvas.render_viewport_slice(painter, 0, 2000, QRectF(image.rect()), 0.4, 20, 14,
+                                                         is_printing=printing, diatonic_bounds=(28, 41),
+                                                         override_playhead_ms=-1)
+                        finally:
+                            painter.end()
+                        for i, color in enumerate(expected):
+                            x = canvas.left_margin + i * 200 + 130
+                            self.assertIn(color.rgb(), {image.pixel(x, y) for y in range(image.height())})
+
     def test_hidden_tracks_preserve_file(self):
         self.window.project.visible_tracks.clear()
         with patch("main.QMessageBox.information") as info:
