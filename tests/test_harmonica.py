@@ -30,3 +30,34 @@ class SoloTests(unittest.TestCase):
                                              for pc in (0, 2, 4, 5, 7, 9, 11)] + [96])
         self.assertEqual([playable[n] for n in (60, 71, 72, 84, 95, 96)],
                          ["+1", "-8", "+9", "+17", "-24", "+23"])
+
+
+class DiatonicTests(unittest.TestCase):
+    def test_changed_reeds_and_techniques(self):
+        # MIDI pitches on instruments with first blow C4. Reference charts in TUNINGS.md.
+        cases = {
+            "Richter Diatonic": {67: "-2", 68: "-3'''", 82: "+6*", 85: "-7*", 92: "-9*"},
+            "Paddy Richter": {68: "+2*", 69: "+3", 70: "-3'", 71: "-3"},
+            "Country Tuned": {77: "-5'", 78: "-5", 89: "-9", 90: "+9'"},
+            "Melody Maker": {68: "+2*", 69: "+3", 78: "-5", 89: "-8*", 90: "-9"},
+            "Natural Minor": {63: "+2", 64: "-2'''", 70: "-3", 71: "+3*", 75: "+5", 76: "-5'",
+                              80: "-6'", 81: "-6", 82: "-7", 83: "+7'", 87: "+8", 88: "-8*",
+                              93: "-10", 94: "+10''", 96: "+10"},
+            "Harmonic Minor": {63: "+2", 64: "-2'''", 70: "-3'", 71: "-3", 75: "+5", 76: "-5'",
+                               80: "-6", 81: "+6*", 83: "-7", 87: "+8", 88: "-8*", 92: "-10",
+                               93: "+10'''", 94: "+10''", 96: "+10"},
+        }
+        for name, reference in cases.items():
+            for pitch, label in reference.items():
+                with self.subTest(name=name, pitch=pitch):
+                    tab = H.get_tab(pitch, f"{name} (10 holes)", "C")
+                    action = "blow" if label[0] == "+" else "draw"
+                    if label.endswith(("'", "*")):
+                        action += "_bend"
+                    self.assertEqual(tab, {"label": label, "action": action, "playable": True})
+
+    def test_unsupported_pitch_has_no_fictitious_fingering(self):
+        model = "Harmonic Minor (10 holes)"
+        for mode, expected in (("holes", "[Bb5]"), ("notes", "Bb5")):
+            self.assertEqual(H.get_tab(82, model, "C", mode, prefer_flats=True),
+                             {"label": expected, "action": "out_of_range", "playable": False})

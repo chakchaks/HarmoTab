@@ -1,6 +1,41 @@
 import music_keys
 
 
+# Semitones above the first blow, ordered by hole. See TUNINGS.md.
+_RICHTER_BLOW = (0, 4, 7, 12, 16, 19, 24, 28, 31, 36)
+_RICHTER_DRAW = (2, 7, 11, 14, 17, 21, 23, 26, 29, 33)
+_PADDY_BLOW = (0, 4, 9, 12, 16, 19, 24, 28, 31, 36)
+_COUNTRY_DRAW = (2, 7, 11, 14, 18, 21, 23, 26, 29, 33)
+_MELODY_DRAW = (2, 7, 11, 14, 18, 21, 23, 26, 30, 33)
+_MINOR_BLOW = (0, 3, 7, 12, 15, 19, 24, 27, 31, 36)
+_NATURAL_DRAW = (2, 7, 10, 14, 17, 21, 22, 26, 29, 33)
+_HARMONIC_DRAW = (2, 7, 11, 14, 17, 20, 23, 26, 29, 32)
+
+
+def _diatonic(blow: tuple[int, ...], draw: tuple[int, ...]) -> dict[int, tuple[str, str]]:
+    """Prefer open notes, then conventional bends, then overbends within the range."""
+    layout = {}
+    holes = list(enumerate(zip(blow, draw, strict=True), start=1))
+    for hole, (outward, inward) in holes:
+        # Lower hole wins a tie, e.g. -2 rather than +3 for Richter G4.
+        layout.setdefault(outward, (f"+{hole}", "blow"))
+        layout.setdefault(inward, (f"-{hole}", "draw"))
+
+    for hole, (outward, inward) in holes:
+        low, high = sorted((outward, inward))
+        sign, action = ("-", "draw_bend") if inward > outward else ("+", "blow_bend")
+        for pitch in range(low + 1, high):
+            marks = "'" * (high - pitch)
+            layout.setdefault(pitch, (f"{sign}{hole}{marks}", action))
+
+    for hole, (outward, inward) in holes:
+        pitch = max(outward, inward) + 1
+        if pitch <= blow[-1]:
+            sign, action = ("+", "blow_bend") if inward > outward else ("-", "draw_bend")
+            layout.setdefault(pitch, (f"{sign}{hole}*", action))
+    return layout
+
+
 def _chromatic_solo(lowest: int) -> dict[int, tuple[str, str]]:
     # Prefer unslid F and the next group's first blow for repeated C notes.
     octave = (
@@ -36,22 +71,21 @@ def _tremolo_solo() -> dict[int, tuple[str, str]]:
 class HarmonicaMapper:
     '''Моделі губних гармонік та розрахунок табулатури й позиції на діатонічному стані.'''
 
-    _SOLO_LAYOUTS = {
+    RICHTER_MAP = _diatonic(_RICHTER_BLOW, _RICHTER_DRAW)
+    _LAYOUTS = {
+        "Richter Diatonic (10 holes)": RICHTER_MAP,
+        "Paddy Richter (10 holes)": _diatonic(_PADDY_BLOW, _RICHTER_DRAW),
+        "Country Tuned (10 holes)": _diatonic(_RICHTER_BLOW, _COUNTRY_DRAW),
+        "Melody Maker (10 holes)": _diatonic(_PADDY_BLOW, _MELODY_DRAW),
+        "Natural Minor (10 holes)": _diatonic(_MINOR_BLOW, _NATURAL_DRAW),
+        "Harmonic Minor (10 holes)": _diatonic(_MINOR_BLOW, _HARMONIC_DRAW),
         "Chromatic (12 holes, Solo)": _chromatic_solo(0),
         "Chromatic (14 holes, Solo)": _chromatic_solo(-5),
         "Chromatic (16 holes, Solo)": _chromatic_solo(-12),
         "Tremolo (24 holes, Solo)": _tremolo_solo(),
     }
 
-    HARP_TYPES = [
-        "Richter Diatonic (10 holes)",
-        "Paddy Richter (10 holes)",
-        "Country Tuned (10 holes)",
-        "Melody Maker (10 holes)",
-        "Natural Minor (10 holes)",
-        "Harmonic Minor (10 holes)",
-        *_SOLO_LAYOUTS,
-    ]
+    HARP_TYPES = list(_LAYOUTS)
 
     KEY_SHIFTS = {
         "C": 0, "Db": 1, "D": 2, "Eb": 3, "E": 4, "F": 5,
@@ -82,46 +116,6 @@ class HarmonicaMapper:
         if song_key and song_key != "—":
             return song_key in cls.FLAT_SONG_KEYS
         return harp_key in cls.FLAT_KEYS
-
-    RICHTER_MAP = {
-        0: ("+1", "blow"),
-        1: ("-1'", "draw_bend"),
-        2: ("-1", "draw"),
-        3: ("+1*", "blow_bend"),
-        4: ("+2", "blow"),
-        5: ("-2''", "draw_bend"),
-        6: ("-2'", "draw_bend"),
-        7: ("-2", "draw"),
-        8: ("-3'''", "draw_bend"),
-        9: ("-3''", "draw_bend"),
-        10: ("-3'", "draw_bend"),
-        11: ("-3", "draw"),
-        12: ("+4", "blow"),
-        13: ("-4'", "draw_bend"),
-        14: ("-4", "draw"),
-        15: ("+4*", "blow_bend"),
-        16: ("+5", "blow"),
-        17: ("-5", "draw"),
-        18: ("+5*", "blow_bend"),
-        19: ("+6", "blow"),
-        20: ("-6'", "draw_bend"),
-        21: ("-6", "draw"),
-        22: ("-6*", "blow_bend"),
-        23: ("-7", "draw"),
-        24: ("+7", "blow"),
-        25: ("-8'", "blow_bend"),
-        26: ("-8", "draw"),
-        27: ("+8'", "blow_bend"),
-        28: ("+8", "blow"),
-        29: ("-9", "draw"),
-        30: ("+9'", "blow_bend"),
-        31: ("+9", "blow"),
-        32: ("-9*", "draw_bend"),
-        33: ("-10", "draw"),
-        34: ("+10''", "blow_bend"),
-        35: ("+10'", "blow_bend"),
-        36: ("+10", "blow"),
-    }
 
     @classmethod
     def get_staff_position(cls, midi_note: int, prefer_flats: bool = False) -> tuple[int, str]:
@@ -163,55 +157,15 @@ class HarmonicaMapper:
     ) -> dict:
         if prefer_flats is None:
             prefer_flats = harp_key in cls.FLAT_KEYS
-        key_shift = cls.KEY_SHIFTS.get(harp_key, 0)
-        base_root = 60 + key_shift
-        rel = midi_note - base_root
-
-        mapping = cls._SOLO_LAYOUTS.get(harp_type)
-        if mapping is None:
-            mapping = cls._diatonic_layout(harp_type)
-
-        if rel in mapping:
-            hole_label, action = mapping[rel]
-            label = cls.midi_to_note_name(midi_note, prefer_flats) if display_mode == "notes" else hole_label
-            return {"label": label, "playable": True, "action": action}
+        key_shift = cls.KEY_SHIFTS.get(harp_key)
+        layout = cls._LAYOUTS.get(harp_type)
+        if layout is not None and key_shift is not None:
+            fingering = layout.get(midi_note - 60 - key_shift)
+            if fingering is not None:
+                hole_label, action = fingering
+                label = cls.midi_to_note_name(midi_note, prefer_flats) if display_mode == "notes" else hole_label
+                return {"label": label, "playable": True, "action": action}
 
         note_str = cls.midi_to_note_name(midi_note, prefer_flats)
         label = note_str if display_mode == "notes" else f"[{note_str}]"
         return {"label": label, "playable": False, "action": "out_of_range"}
-
-    @classmethod
-    def _diatonic_layout(cls, harp_type: str):
-        mapping = dict(cls.RICHTER_MAP)
-        if "Paddy Richter" in harp_type:
-            mapping[9] = ("+3", "blow")
-            mapping[8] = ("+3'", "blow_bend")
-        elif "Country" in harp_type:
-            mapping[18] = ("-5", "draw")
-            mapping[17] = ("-5'", "draw_bend")
-        elif "Melody Maker" in harp_type:
-            mapping[9] = ("+3", "blow")
-            mapping[8] = ("+3'", "blow_bend")
-            mapping[18] = ("-5", "draw")
-            mapping[17] = ("-5'", "draw_bend")
-            mapping[30] = ("-9", "draw")
-        elif "Natural Minor" in harp_type:
-            mapping[3] = ("+2", "blow")
-            mapping[10] = ("-3", "draw")
-            mapping[9] = ("-3'", "draw_bend")
-            mapping[8] = ("-3''", "draw_bend")
-            mapping[15] = ("+5", "blow")
-            mapping[20] = ("-6", "draw")
-            mapping[22] = ("-7", "draw")
-            mapping[27] = ("+8", "blow")
-            mapping[34] = ("+10", "blow")
-        elif "Harmonic Minor" in harp_type:
-            mapping[3] = ("+2", "blow")
-            mapping[10] = ("-3", "draw")
-            mapping[9] = ("-3'", "draw_bend")
-            mapping[15] = ("+5", "blow")
-            mapping[20] = ("-6", "draw")
-            mapping[27] = ("+8", "blow")
-            mapping[34] = ("+10", "blow")
-
-        return mapping
