@@ -1,8 +1,9 @@
 import unittest
+from unittest.mock import patch
 
 import mido
 
-from midi_engine import MidiProject
+from midi_engine import MidiProject, ReliableAudioEngine
 from midi_timing import TempoMap
 
 
@@ -93,3 +94,67 @@ class MeterTests(unittest.TestCase):
         for event in (meter(0), meter(1, 2**30)):
             with self.subTest(event=event), self.assertRaises(ValueError):
                 song(event)
+
+
+class MetronomeTests(unittest.TestCase):
+    def player(self, *events):
+        project = song(*events, mido.MetaMessage("end_of_track", time=3840))
+        with patch.object(ReliableAudioEngine, "_init_backend"), patch("midi_engine.threading.Thread"):
+            engine = ReliableAudioEngine(project)
+        engine.metronome_enabled = True
+        self.clicks = []
+        engine._send_note_on = lambda ch, note, vel: self.clicks.append((self.now, ch, note, vel))
+        self.engine = engine
+        return engine
+
+    def advance(self, *times):
+        for self.now in times:
+            with self.engine._lock:
+                self.engine._advance_locked(self.now)
+
+    def test_tempo_and_meter_change_reset_accent(self):
+        self.player(mido.MetaMessage("set_tempo", tempo=1_000_000, time=960), meter(3))
+        self.advance(0, 1, 499, 500, 1000, 1500, 1999, 2000, 3000, 4000)
+        self.assertEqual(self.clicks, [(0, 9, 76, 105), (500, 9, 77, 75), (1000, 9, 76, 105),
+                                       (2000, 9, 77, 75), (3000, 9, 77, 75), (4000, 9, 76, 105)])
+
+    def test_tempo_change_does_not_restart_beat(self):
+        self.player(mido.MetaMessage("set_tempo", tempo=1_000_000, time=240))
+        self.advance(2, 250, 500, 749, 750, 1000, 1750, 2750, 3750)
+        self.assertEqual([(t, n) for t, _, n, _ in self.clicks],
+                         [(2, 76), (750, 77), (1750, 77), (2750, 77), (3750, 76)])
+
+    def test_seek_between_beats_and_loop_to_downbeat(self):
+        engine = self.player(meter(6, 8, time=720))
+        engine.seek(850)
+        self.advance(851, 999, 1000, 1000, 1001)
+        engine.seek(750)
+        self.advance(751, 1000, 1250, 1500, 1750, 2000, 2250)
+        self.assertEqual([(t, n) for t, _, n, _ in self.clicks],
+                         [(1000, 77), (751, 76), (1000, 77), (1250, 77),
+                          (1500, 77), (1750, 77), (2000, 77), (2250, 76)])
+
+    def test_disabled_late_and_end_of_file(self):
+        e = self.player()
+        e.metronome_enabled = False
+        self.advance(0, 500)
+        e.metronome_enabled = True
+        self.advance(570, 1000, 3010, 3500, 4000, 4050)
+        self.assertEqual([t for t, *_ in self.clicks], [1000, 3010, 3500])
+
+    def test_pause_and_speed_changes_use_one_clock(self):
+        e = self.player(meter(6, 8))
+        with patch("midi_engine.time.perf_counter", return_value=10) as clock:
+            e.set_speed(2)
+            e.play()
+            self.advance(e.get_current_ms())
+            clock.return_value += 0.125
+            self.advance(e.get_current_ms())
+            e.pause()
+            clock.return_value += 6
+            e.set_speed(0.5)
+            e.play()
+            self.advance(e.get_current_ms())
+            clock.return_value += 0.5
+            self.advance(e.get_current_ms())
+        self.assertEqual([t for t, *_ in self.clicks], [0, 250, 500])

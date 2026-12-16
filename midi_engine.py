@@ -741,7 +741,7 @@ class ReliableAudioEngine:
         self._next_note: int | None = None
         self._next_control = project.control_position(0)
         self._seek_ms = 0.0
-        self._last_beat_idx = -1
+        self._last_advance_ms: float | None = None
         self._paused_notes: list[NoteEvent] = []
         self._click_timer: threading.Timer | None = None
         self._notes_ref = None
@@ -1216,7 +1216,7 @@ class ReliableAudioEngine:
         notes = self.project.notes
         if self._next_note is None:
             self._next_note = bisect.bisect_left(self._note_starts, self._seek_ms)
-            self._last_beat_idx = -1
+            self._last_advance_ms = None
         self._release_voices_locked(now=cur_ms)
         for ev in self._paused_notes:
             if ev.start_ms + ev.duration_ms > cur_ms and ev.track_idx in self.project.audible_tracks:
@@ -1235,17 +1235,25 @@ class ReliableAudioEngine:
 
         self._consume_controls_locked(cur_ms, len(self.project.channel_events))
 
-        if self.metronome_enabled and self.project.bpm > 0:
-            beat_ms = 60000.0 / self.project.bpm
-            beat_idx = int(cur_ms / beat_ms)
-            if beat_idx != self._last_beat_idx and beat_idx >= 0:
-                self._last_beat_idx = beat_idx
-                beats_per_bar = max(1, self.project.time_sig[0])
-                strong = (beat_idx % beats_per_bar == 0)
-                note = 76 if strong else 77
-                if (9, note) not in self._voices:
-                    click = NoteEvent(-1, 9, note, 105 if strong else 75, cur_ms, 55.0)
-                    self._start_voice_locked(click, cur_ms)
+        previous_ms = self._last_advance_ms
+        self._last_advance_ms = cur_ms
+        if self.metronome_enabled and cur_ms < self.project.total_duration_ms:
+            self._advance_metronome_locked(cur_ms, previous_ms)
+
+    def _advance_metronome_locked(self, cur_ms: float, previous_ms: float | None):
+        # Emit at most the latest crossed beat, even if the worker woke up late.
+        bar = self.project.measure_at_ms(cur_ms)
+        if bar is None:
+            return
+        i = bisect.bisect_right(bar.beat_ms, cur_ms) - 1
+        beat_ms = bar.beat_ms[i]
+        if beat_ms < self._seek_ms or (previous_ms is not None and beat_ms <= previous_ms):
+            return
+        strong = i == 0
+        note = 76 if strong else 77
+        if (9, note) not in self._voices:
+            click = NoteEvent(-1, 9, note, 105 if strong else 75, cur_ms, 55.0)
+            self._start_voice_locked(click, cur_ms)
 
     def _loop(self):
         # Keep references to the current song inside a single tick, not across waits.
