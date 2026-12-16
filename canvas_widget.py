@@ -561,15 +561,12 @@ class ModernTabCanvas(QWidget):
             painter.setPen(QPen(self.theme["playhead"], 2.4))
             painter.drawLine(px_int, 0, px_int, int(h))
 
-    def _prefer_flats_for(self, ev, bend_pitch=None):
+    def _prefer_flats_for(self, ev):
         if ev.channel == 9:
             # Drum numbers have no key. Keep their staff positions stable on transpose.
             return self.accidental_mode == "flats"
-        preference = ev.prefer_flat
-        if bend_pitch is not None:
-            preference = self.project.spelling_preference(bend_pitch, ev.start_ms)
         return HarmonicaMapper.should_prefer_flats(
-            self.harp_key, self.project.song_key, self.accidental_mode, preference
+            self.harp_key, self.project.song_key, self.accidental_mode, ev.prefer_flat
         )
 
     def render_viewport_slice(
@@ -710,19 +707,12 @@ class ModernTabCanvas(QWidget):
             playable = tab_info["playable"]
             action = tab_info["action"]
 
-            if getattr(ev, "bend_points", None):
+            # The path shows the bend. The label always describes the attack.
+            if ev.bend_points and self.color_mode == "action" and action in ("blow", "draw"):
                 peak_bp = max(ev.bend_points, key=lambda b: abs(b.semitones))
                 semi_delta = int(round(peak_bp.semitones))
                 if semi_delta != 0:
-                    bent_midi = max(21, min(108, ev.note + semi_delta))
-                    bent_info = HarmonicaMapper.get_tab(
-                        bent_midi, self.harp_type, self.harp_key, self.tab_display_mode,
-                        prefer_flats=self._prefer_flats_for(ev, bent_midi)
-                    )
-                    if bent_info["label"] != label:
-                        label = f"{label}→{bent_info['label']}"
-                    if self.color_mode == "action" and action in ("blow", "draw"):
-                        action = "draw_bend" if semi_delta < 0 else "blow_bend"
+                    action = "draw_bend" if semi_delta < 0 else "blow_bend"
 
             min_label_w = fm.horizontalAdvance(label) + 6
             dur_w = (vis_end - vis_start) * px_per_ms

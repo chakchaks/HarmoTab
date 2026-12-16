@@ -100,13 +100,14 @@ class SpellingTests(unittest.TestCase):
         from canvas_widget import ModernTabCanvas
 
         p = project([key("Fm"), key("Em", 500)],
-                    [on(60), mido.Message("pitchwheel", pitch=4096, time=700), off(60, 300)])
+                    [on(61), mido.Message("pitchwheel", pitch=4096, time=700), off(61, 300)])
         canvas = ModernTabCanvas(p)
+        canvas.tab_display_mode = "notes"
         note = p.notes[0]
-        self.assertTrue(canvas._prefer_flats_for(note, 61))
+        self.assertIn("Db4", self.render_text(canvas, False))
         canvas.accidental_mode = "sharps"
-        self.assertFalse(canvas._prefer_flats_for(note, 61))
-        self.assertEqual((note.note, note.prefer_flat), (60, None))
+        self.assertIn("C#4", self.render_text(canvas, True))
+        self.assertEqual((note.note, note.prefer_flat), (61, True))
         self.assertEqual(p.channel_bends[0], [(700, 4096)])
 
     def test_drum_display_is_independent_of_score_key(self):
