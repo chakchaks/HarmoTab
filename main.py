@@ -560,7 +560,7 @@ class HarmoTabApp(QMainWindow):
         self.scroll_mode = "smooth"
         self._smooth_anchor_ratio = 0.35
         self.audio_latency_ms = 0
-        self._shown_timing = None
+        self._shown_metadata = None
 
         self._count_in_active = False
         self._count_in_remaining = 0
@@ -720,16 +720,17 @@ class HarmoTabApp(QMainWindow):
         self.act_exit.triggered.connect(self.close)
         self.file_menu.addAction(self.act_exit)
 
-    def _refresh_meta_label(self, *, timing_only=False):
+    def _refresh_meta_label(self, *, cursor_only=False):
         if self.project.notes or self.project.lyrics:
             ms = self.canvas.playhead_ms
             num, denom = self.project.signature_at_ms(ms)
             bpm = round(self.project.tempo_map.bpm_at_ms(ms), 1)
-            if timing_only and self._shown_timing == (num, denom, bpm):
+            key_display, estimated = self.project.key_info_at_ms(ms)
+            metadata = (num, denom, bpm, key_display, estimated)
+            if cursor_only and self._shown_metadata == metadata:
                 return
-            self._shown_timing = (num, denom, bpm)
-            key_display = self.project.song_key
-            if self.project.song_key_is_estimated and key_display != "—":
+            self._shown_metadata = metadata
+            if estimated:
                 key_display += self.tr_text("key_auto_suffix")
             self.lbl_meta.setText(
                 self.tr_text("lbl_meta").format(num=num, denom=denom, bpm=bpm, key=key_display)
@@ -2003,7 +2004,7 @@ class HarmoTabApp(QMainWindow):
 
         self.canvas.playhead_ms = current_ms
         self.karaoke_bar.set_time_ms(current_ms)
-        self._refresh_meta_label(timing_only=True)
+        self._refresh_meta_label(cursor_only=True)
         vis_ms = self.canvas.get_visible_duration_ms()
 
         if self.scroll_mode == "smooth":

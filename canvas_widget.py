@@ -560,8 +560,11 @@ class ModernTabCanvas(QWidget):
             painter.drawLine(px_int, 0, px_int, int(h))
 
     def _prefer_flats_for(self, ev, bend_pitch=None):
+        if ev.channel == 9:
+            # Drum numbers have no key. Keep their staff positions stable on transpose.
+            return self.accidental_mode == "flats"
         preference = ev.prefer_flat
-        if bend_pitch is not None and ev.channel != 9:
+        if bend_pitch is not None:
             preference = self.project.spelling_preference(bend_pitch, ev.start_ms)
         return HarmonicaMapper.should_prefer_flats(
             self.harp_key, self.project.song_key, self.accidental_mode, preference

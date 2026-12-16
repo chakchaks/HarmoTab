@@ -109,6 +109,19 @@ class SpellingTests(unittest.TestCase):
         self.assertEqual((note.note, note.prefer_flat), (60, None))
         self.assertEqual(p.channel_bends[0], [(700, 4096)])
 
+    def test_drum_display_is_independent_of_score_key(self):
+        from canvas_widget import ModernTabCanvas
+
+        p = project([key("D"), on(), on(channel=9), off(time=500), off(channel=9)])
+        drum = next(note for note in p.notes if note.channel == 9)
+        canvas = ModernTabCanvas(p)
+        before = canvas._prefer_flats_for(drum)
+        p.transpose_tracks(-1)
+        self.assertEqual(p.song_key, "Db")
+        self.assertEqual(drum.note, 61)
+        self.assertIsNone(drum.prefer_flat)
+        self.assertEqual(canvas._prefer_flats_for(drum), before)
+
     def test_neutral_and_unsigned_music_keep_mixed_spelling(self):
         for signature in ([], [key("C")], [key("Am")]):
             p = project(signature + [on(n) for n in (61, 63, 66, 68, 70)])

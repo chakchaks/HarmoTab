@@ -265,3 +265,32 @@ class TimingWindowTests(unittest.TestCase):
         self.assertEqual((held.width(), held.height()), (40, 10))
         self.assertAlmostEqual(held.center().y(), 50 - 16 * 0.58)
         self.assertEqual(bounds(10200, 10500).center().y(), 50)
+
+    def test_key_only_change_follows_cursor_latency_and_undo(self):
+        w = self.window
+        midi = mido.MidiFile(type=0, ticks_per_beat=500)
+        midi.add_track().extend([mido.Message("note_on", note=60),
+                                 mido.Message("note_off", note=60, time=1000),
+                                 mido.MetaMessage("key_signature", key="Db"),
+                                 mido.Message("note_on", note=61),
+                                 mido.Message("note_off", note=61, time=1000)])
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "keys.mid"
+            midi.save(path)
+            w.load_midi_path(str(path))
+
+        w.apply_language("en")
+        self.assertTrue(w.lbl_meta.text().endswith("Key: C (est.)"))
+        w.audio_latency_ms = 100
+        w.engine.seek(1096)
+        w.on_tick()
+        self.assertTrue(w.lbl_meta.text().endswith("Key: C (est.)"))
+        w.engine.seek(1100)
+        w.on_tick()
+        self.assertTrue(w.lbl_meta.text().endswith("Key: Db"))
+        w.transpose_scope(2, "all")
+        self.assertTrue(w.lbl_meta.text().endswith("Key: Eb"))
+        w.undo_last_transpose()
+        self.assertTrue(w.lbl_meta.text().endswith("Key: Db"))
+        w.on_minimap_seek(996)
+        self.assertTrue(w.lbl_meta.text().endswith("Key: C (est.)"))
