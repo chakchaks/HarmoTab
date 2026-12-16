@@ -1863,7 +1863,12 @@ class HarmoTabApp(QMainWindow):
             self.engine.play_metronome_click(strong=is_first_beat)
             self.btn_count_in.setText(str(self._count_in_remaining))
             self._count_in_remaining -= 1
-            self._count_in_deadline += self._count_in_beat_ms / (1000 * self.engine.speed)
+            interval = self._count_in_beat_ms / (1000 * self.engine.speed)
+            now = perf_counter()
+            # Absorb normal jitter, but never compress the next beat below half length.
+            if now - self._count_in_deadline > interval / 2:
+                self._count_in_deadline = now
+            self._count_in_deadline += interval
             self._schedule_count_in()
         else:
             self._cancel_count_in()

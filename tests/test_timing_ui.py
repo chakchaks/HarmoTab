@@ -178,3 +178,41 @@ class TimingWindowTests(unittest.TestCase):
         w.rewind_to_start()
         w.hbar.setValue(1234)
         self.assertEqual(w.canvas.view_start_ms, 1234)
+
+    def test_delayed_count_in_does_not_burst_or_shorten_last_beat(self):
+        w = self.window
+        with patch.object(w.engine, "play_metronome_click") as click, \
+             patch("main.perf_counter", return_value=10.0) as clock:
+            w.toggle_play()
+            # Qt was busy until after the original deadline for all four beats.
+            for t in (12.1, 12.6, 13.1):
+                clock.return_value = t
+                w._on_count_in_tick()
+                self.assertEqual(w._count_in_timer.interval(), 500)
+                self.assertFalse(w.engine.is_playing())
+            self.assertEqual(click.call_count, 4)
+            clock.return_value = 13.6
+            w._on_count_in_tick()
+            self.assertTrue(w.engine.is_playing())
+
+    def test_count_in_jitter_and_resume_keep_engine_position(self):
+        w = self.window
+        w.on_canvas_seek(1000)
+        with patch.object(w.engine, "play_metronome_click"), \
+             patch("midi_engine.time.perf_counter", return_value=5.0) as audio, \
+             patch("main.perf_counter", return_value=10.0) as clock:
+            w.engine.play()
+            audio.return_value = 5.25
+            w.toggle_play()
+            self.assertEqual(w.engine.get_current_ms(), 1250)
+            w.toggle_play()
+            clock.return_value = 11.01
+            w._on_count_in_tick()
+            self.assertEqual(w._count_in_timer.interval(), 990)
+            clock.return_value = 12.0
+            w._on_count_in_tick()
+            clock.return_value = 13.0
+            audio.return_value = 9.0
+            w._on_count_in_tick()
+            self.assertTrue(w.engine.is_playing())
+            self.assertEqual(w.engine.get_current_ms(), 1250)
