@@ -66,6 +66,9 @@ jobs:
           fi
         shell: bash
 
+      - name: Run MIDI regression tests
+        run: python -m unittest discover -s tests -v
+
       - name: Build binary with PyInstaller
         run: |
           mkdir -p assets

@@ -8,7 +8,7 @@ from PyQt6.QtWidgets import (
     QFontComboBox, QSpinBox, QToolBar, QGridLayout, QAbstractItemView,
     QMessageBox, QDialog, QFormLayout, QDialogButtonBox, QSizePolicy, QProgressDialog
 )
-from PyQt6.QtCore import Qt, QTimer, pyqtSignal, QEvent, QSettings, QByteArray, QStandardPaths, QMarginsF
+from PyQt6.QtCore import QSignalBlocker, QIODevice, QSaveFile, Qt, QTimer, pyqtSignal, QEvent, QSettings, QByteArray, QStandardPaths, QMarginsF
 from PyQt6.QtPrintSupport import QPrinter, QPrintDialog
 from PyQt6.QtGui import QColor, QAction, QBrush, QFont, QKeySequence, QActionGroup, QPageLayout, QPageSize, QPdfWriter
 from midi_engine import MidiProject, ReliableAudioEngine, GM_INSTRUMENTS
@@ -22,6 +22,10 @@ BUILTIN_TRANSLATIONS = {
         "window_title": "HarmoTab",
         "btn_file": "📂 Файл",
         "btn_file_tip": "Меню файлу: Відкрити, Друк, Останні файли, Вихід",
+        "pdf_replace": "Замінити наявний файл {path}?",
+        "pdf_empty": "Немає видимих нот для експорту.",
+        "pdf_failed": "Не вдалося зберегти PDF.",
+        "open_failed": "Не вдалося відкрити файл MIDI / KAR.",
         "act_open": "📂 Відкрити MIDI / KAR...",
         "act_export_pdf": "📄 Експорт у PDF...",
         "act_print": "🖨 Друк...",
@@ -129,6 +133,10 @@ BUILTIN_TRANSLATIONS = {
         "window_title": "HarmoTab",
         "btn_file": "📂 File",
         "btn_file_tip": "File menu: Open, Print, Recent files, Exit",
+        "pdf_replace": "Replace the existing file {path}?",
+        "pdf_empty": "No visible notes to export.",
+        "pdf_failed": "Could not save PDF.",
+        "open_failed": "Could not open the MIDI / KAR file.",
         "act_open": "📂 Open MIDI / KAR...",
         "act_export_pdf": "📄 Export to PDF...",
         "act_print": "🖨 Print...",
@@ -291,12 +299,12 @@ class TrackSettingsDialog(QDialog):
         else:
             for p_idx, p_name in enumerate(GM_INSTRUMENTS):
                 self.inst_combo.addItem(p_name, p_idx)
-            self.inst_combo.setCurrentIndex(self.project.track_programs.get(track_idx, 0))
+            self.inst_combo.setCurrentIndex(self.project.channel_programs[ch])
             self.inst_combo.currentIndexChanged.connect(self._on_inst_changed)
         form.addRow(app_window.tr_text("lbl_track_inst"), self.inst_combo)
 
         vol_row = QHBoxLayout()
-        cur_vol = self.project.track_volumes.get(track_idx, 100)
+        cur_vol = self.project.channel_volumes[ch]
         self.vol_slider = QSlider(Qt.Orientation.Horizontal)
         self.vol_slider.setRange(0, 127)
         self.vol_slider.setValue(cur_vol)
@@ -355,11 +363,14 @@ class TrackSettingsDialog(QDialog):
         self.app_win.canvas.invalidate_cache()
 
     def _reset_defaults(self):
-        orig_prog = self.project.track_original_programs.get(self.track_idx, 0)
-        orig_vol = self.project.track_original_volumes.get(self.track_idx, 100)
-        if self.inst_combo.isEnabled():
-            self.inst_combo.setCurrentIndex(orig_prog)
-        self.vol_slider.setValue(orig_vol)
+        self.engine.reset_track_settings(self.track_idx)
+        ch = self.project.track_channels[self.track_idx]
+        # Updating the representative controls must not overwrite the other channels.
+        with QSignalBlocker(self.inst_combo), QSignalBlocker(self.vol_slider), QSignalBlocker(self.vol_spin):
+            if self.inst_combo.isEnabled():
+                self.inst_combo.setCurrentIndex(self.project.channel_programs[ch])
+            self.vol_slider.setValue(self.project.channel_volumes[ch])
+            self.vol_spin.setValue(self.project.channel_volumes[ch])
         self.op_slider.setValue(100)
 
 
@@ -1499,12 +1510,13 @@ class HarmoTabApp(QMainWindow):
             self.key_combo.setCurrentText(key)
 
         saved_out = s.value("midi_out_device", "auto", type=str)
-        if saved_out:
+        if saved_out and saved_out != "none":
             out_idx = self.midi_out_combo.findData(saved_out)
             if out_idx >= 0:
                 self.midi_out_combo.setCurrentIndex(out_idx)
             elif saved_out != "auto":
                 self.engine.set_output_device(saved_out)
+                self._populate_midi_out_combo()
 
         sm = s.value("scroll_mode", "smooth", type=str)
         idx = self.scroll_mode_combo.findData(sm)
@@ -1624,10 +1636,16 @@ class HarmoTabApp(QMainWindow):
         self.btn_undo_tr.setEnabled(has_hist)
 
     def load_midi_path(self, path: str):
+        try:
+            candidate = MidiProject.from_file(path)
+        except (OSError, EOFError, ValueError, IndexError, KeyError) as exc:
+            QMessageBox.warning(self, self.tr_text("open_failed"), f"{path}\n{exc}")
+            return
         self.stop_playback()
+        self.project.replace_with(candidate)
         self.canvas.clear_loop()
         self.canvas.set_highlighted_track(None)
-        self.project.load_file(path)
+        self.canvas.invalidate_cache()
         self._add_recent_file(path)
         self._update_undo_transpose_state()
         self._refresh_meta_label()
@@ -1747,11 +1765,7 @@ class HarmoTabApp(QMainWindow):
                     self.canvas.set_highlighted_track(None)
             self.canvas.invalidate_cache()
         elif col == 1:
-            if checked:
-                self.project.audible_tracks.add(t_idx)
-            else:
-                self.project.audible_tracks.discard(t_idx)
-                self.engine.mute_track_now(t_idx)
+            self.engine.set_tracks_audible([t_idx], checked)
         self.canvas.setFocus()
 
     def set_column_state(self, col: int, checked: bool):
@@ -1766,12 +1780,8 @@ class HarmoTabApp(QMainWindow):
                     self.project.visible_tracks.add(t_idx)
                 else:
                     self.project.visible_tracks.clear()
-            elif col == 1:
-                if checked:
-                    self.project.audible_tracks.add(t_idx)
-                else:
-                    self.project.audible_tracks.clear()
-                    self.engine.mute_track_now(t_idx)
+        if col == 1:
+            self.engine.set_tracks_audible(self.project.tracks_info, checked)
         self.track_table.blockSignals(False)
         if col == 0:
             self.canvas.set_highlighted_track(None)
@@ -1786,7 +1796,7 @@ class HarmoTabApp(QMainWindow):
         else:
             self._smooth_anchor_ratio = 0.35
 
-        self.engine.seek(self.canvas.playhead_ms)
+        # Only explicit navigation seeks. The displayed cursor includes audio latency.
         self.engine.play()
         self.ui_timer.start()
         self.btn_play.setText("⏸")
@@ -1823,9 +1833,10 @@ class HarmoTabApp(QMainWindow):
                 self.btn_loop.isChecked()
                 and self.canvas.loop_start_ms is not None
                 and self.canvas.loop_end_ms is not None
-                and (self.canvas.playhead_ms < self.canvas.loop_start_ms or self.canvas.playhead_ms >= self.canvas.loop_end_ms)
+                and not (self.canvas.loop_start_ms <= self.engine.get_current_ms() < self.canvas.loop_end_ms)
             ):
                 self.canvas.playhead_ms = self.canvas.loop_start_ms
+                self.engine.seek(self.canvas.loop_start_ms)
                 self.canvas.update()
 
             if self.btn_count_in.isChecked():
@@ -1894,6 +1905,8 @@ class HarmoTabApp(QMainWindow):
         self.engine.set_speed(speed)
 
     def on_tick(self):
+        if self.engine.output_id == "none" and self.midi_out_combo.currentData() != "none":
+            self._populate_midi_out_combo()
         raw_ms = self.engine.get_current_ms()
 
         has_loop = (
@@ -1968,6 +1981,7 @@ class HarmoTabApp(QMainWindow):
         dev_id = self.midi_out_combo.itemData(idx)
         if dev_id:
             self.engine.set_output_device(dev_id)
+            self._populate_midi_out_combo()
         self.canvas.setFocus()
 
     def on_key_changed(self, key):
@@ -1999,14 +2013,12 @@ class HarmoTabApp(QMainWindow):
                 return
 
         was_playing = self.engine.is_playing()
-        pos = self.canvas.playhead_ms
         if was_playing:
             self.engine.pause()
         self.project.transpose_tracks(semitones, target_tracks, record_history=True)
         self._update_undo_transpose_state()
         self._refresh_meta_label()
         self.canvas.invalidate_cache()
-        self.engine.seek(pos)
         if was_playing:
             self.engine.play()
         self.canvas.setFocus()
@@ -2015,28 +2027,24 @@ class HarmoTabApp(QMainWindow):
         if not self.project.transpose_history:
             return
         was_playing = self.engine.is_playing()
-        pos = self.canvas.playhead_ms
         if was_playing:
             self.engine.pause()
         self.project.undo_transpose()
         self._update_undo_transpose_state()
         self._refresh_meta_label()
         self.canvas.invalidate_cache()
-        self.engine.seek(pos)
         if was_playing:
             self.engine.play()
         self.canvas.setFocus()
 
     def reset_all_transpose(self):
         was_playing = self.engine.is_playing()
-        pos = self.canvas.playhead_ms
         if was_playing:
             self.engine.pause()
         self.project.reset_transpose()
         self._update_undo_transpose_state()
         self._refresh_meta_label()
         self.canvas.invalidate_cache()
-        self.engine.seek(pos)
         if was_playing:
             self.engine.play()
         self.canvas.setFocus()
@@ -2099,29 +2107,49 @@ class HarmoTabApp(QMainWindow):
             prog.setLabelText(self.tr_text("pdf_progress").format(cur=cur, total=total))
             return True
 
-        ok = self.canvas.export_multipage_pdf(device, progress_callback=on_page)
-        prog.setValue(prog.maximum())
-        prog.close()
-        return ok
+        try:
+            ok = self.canvas.export_multipage_pdf(device, progress_callback=on_page)
+            # The last page can process a cancel event after its progress callback.
+            return ok and not prog.wasCanceled()
+        finally:
+            prog.close()
 
     def export_pdf_file(self):
+        if not self.project.measures or not any(
+            note.track_idx in self.project.visible_tracks for note in self.project.notes
+        ):
+            QMessageBox.information(self, self.tr_text("dlg_pdf_title"), self.tr_text("pdf_empty"))
+            return
         path, _ = QFileDialog.getSaveFileName(
             self, self.tr_text("dlg_pdf_title"), "HarmoTab.pdf", "PDF (*.pdf)"
         )
         if path:
             if not path.lower().endswith(".pdf"):
                 path += ".pdf"
-            writer = QPdfWriter(path)
+                # The file dialog only confirmed the path without the suffix.
+                if os.path.exists(path):
+                    answer = QMessageBox.question(
+                        self, self.tr_text("dlg_pdf_title"), self.tr_text("pdf_replace").format(path=path),
+                        QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                        QMessageBox.StandardButton.No,
+                    )
+                    if answer != QMessageBox.StandardButton.Yes:
+                        return
+            target = QSaveFile(path)
+            if not target.open(QIODevice.OpenModeFlag.WriteOnly):
+                QMessageBox.warning(self, self.tr_text("pdf_failed"), target.errorString())
+                return
+            writer = QPdfWriter(target)
             writer.setPageOrientation(QPageLayout.Orientation.Landscape)
             writer.setPageSize(QPageSize(QPageSize.PageSizeId.A4))
             writer.setPageMargins(QMarginsF(10, 10, 10, 10), QPageLayout.Unit.Millimeter)
             writer.setResolution(96)
             ok = self._run_paged_export(writer, self.tr_text("dlg_pdf_title"))
-            if not ok and os.path.exists(path):
-                try:
-                    os.remove(path)
-                except Exception:
-                    pass
+            del writer  # Finalize the PDF before committing the temporary file.
+            if not ok:
+                target.cancelWriting()
+            elif not target.commit():
+                QMessageBox.warning(self, self.tr_text("pdf_failed"), target.errorString())
         self.canvas.setFocus()
 
     def print_tabs(self):

@@ -1,8 +1,13 @@
+import logging
 import os
 import sys
 import time
 import threading
 import bisect
+from collections.abc import Iterable
+from dataclasses import dataclass
+from operator import itemgetter
+
 import mido
 
 if sys.platform == "win32":
@@ -81,7 +86,9 @@ class _WinMMOutput:
             dword |= (raw[1] << 8)
         if len(raw) > 2:
             dword |= (raw[2] << 16)
-        self._winmm.midiOutShortMsg(self._handle, dword)
+        status = self._winmm.midiOutShortMsg(self._handle, dword)
+        if status:
+            raise OSError(f"midiOutShortMsg failed with code {status}")
 
     def close(self):
         if self._handle:
@@ -164,6 +171,15 @@ class LyricEvent:
         self.is_new_line = is_new_line
 
 
+@dataclass(frozen=True)
+class TransposeState:
+    pitches: bytes
+    song_key: str
+    key_pc: int
+    prefer_flats: bool | None
+    key_changes: tuple[tuple[float, str], ...]
+
+
 class MidiProject:
     DEFAULT_PALETTE = [
         "#2ECC71", "#3498DB", "#E67E22", "#9B59B6", "#1ABC9C",
@@ -193,10 +209,14 @@ class MidiProject:
         self.lyrics: list[LyricEvent] = []
         self.tracks_info: dict[int, str] = {}
         self.track_channels: dict[int, int] = {}
-        self.track_programs: dict[int, int] = {}
-        self.track_original_programs: dict[int, int] = {}
-        self.track_volumes: dict[int, int] = {}
-        self.track_original_volumes: dict[int, int] = {}
+        # track_channels is the representative channel for the settings dialog.
+        self.track_routes: dict[int, tuple[int, ...]] = {}
+        # Playback uses the channel wheel, including motion below the visual threshold.
+        self.channel_bends: dict[int, list[tuple[float, int]]] = {}
+        self.channel_programs: dict[int, int] = {}
+        self.channel_volumes: dict[int, int] = {}
+        self.original_programs: dict[int, int] = {}
+        self.original_volumes: dict[int, int] = {}
         self.track_opacities: dict[int, float] = {}
         self.track_colors: dict[int, object] = {}
         self.visible_tracks: set[int] = set()
@@ -213,7 +233,8 @@ class MidiProject:
         self._orig_key_pc = 0
         self._orig_key_is_minor = False
         self.total_duration_ms = 0.0
-        self.transpose_history: list[tuple[int, set[int] | None]] = []
+        self.transpose_history: list[TransposeState] = []
+        self._orig_key_changes = []
 
     @staticmethod
     def _detect_and_decode_lyrics(raw_items: list[tuple[float, str, bool]]) -> list[LyricEvent]:
@@ -403,30 +424,32 @@ class MidiProject:
         }
         self.prefer_flats_by_notes = self.song_key in flat_keys
 
+    @classmethod
+    def from_file(cls, filepath: str):
+        candidate = cls()
+        try:
+            mid = mido.MidiFile(filepath)
+        except mido.KeySignatureError as exc:
+            raise ValueError(str(exc)) from exc
+        candidate._parse_midi(mid)
+        return candidate
+
+    def replace_with(self, candidate: "MidiProject"):
+        # The player and all widgets share this object's identity.
+        self.__dict__.update(vars(candidate))
+
     def load_file(self, filepath: str):
+        self.replace_with(self.from_file(filepath))
+
+    def _parse_midi(self, mid: mido.MidiFile):
         from PyQt6.QtGui import QColor
 
-        mid = mido.MidiFile(filepath)
-        self.notes.clear()
-        self.measures.clear()
-        self.lyrics.clear()
-        self.tracks_info.clear()
-        self.track_channels.clear()
-        self.track_programs.clear()
-        self.track_original_programs.clear()
-        self.track_volumes.clear()
-        self.track_original_volumes.clear()
-        self.track_opacities.clear()
-        self.track_colors.clear()
-        self.visible_tracks.clear()
-        self.audible_tracks.clear()
-        self.transpose_history.clear()
-        self.key_changes.clear()
+        tpb = mid.ticks_per_beat
+        if mid.type not in (0, 1) or tpb <= 0:
+            raise ValueError("Expected MIDI type 0 or 1 with positive ticks per beat")
 
-        self.song_key = "—"
-        self.song_key_is_estimated = False
-
-        tpb = mid.ticks_per_beat or 480
+        if not mid.tracks or (mid.type == 0 and len(mid.tracks) != 1):
+            raise ValueError("Invalid MIDI track count")
 
         raw_note_tracks = set()
         raw_note_channels = set()
@@ -440,12 +463,8 @@ class MidiProject:
 
         abs_events = []
         track_names: dict[int, str] = {}
-        track_first_channel: dict[int, int] = {}
-        track_first_program: dict[int, int] = {}
-        channel_first_program: dict[int, int] = {}
-        track_cc7_volume: dict[int, int] = {}
-        channel_cc7_volume: dict[int, int] = {}
-        track_velocities: dict[int, list[int]] = {}
+        routes: dict[int, list[int]] = {}
+        channel_velocities: dict[int, list[int]] = {}
         raw_file_key: str | None = None
 
         for raw_t_idx, track in enumerate(mid.tracks):
@@ -467,25 +486,6 @@ class MidiProject:
                         except UnicodeDecodeError:
                             t_raw = t_raw.encode("latin-1").decode("cp1251", errors="replace")
                     track_names[raw_t_idx] = t_raw
-                elif msg.type == "program_change":
-                    if logical_idx not in track_first_program:
-                        track_first_program[logical_idx] = msg.program
-                    if logical_idx not in track_first_channel:
-                        track_first_channel[logical_idx] = msg.channel
-                    if msg.channel not in channel_first_program:
-                        channel_first_program[msg.channel] = msg.program
-                elif msg.type == "control_change" and msg.control == 7:
-                    val = max(0, min(127, int(msg.value)))
-                    if logical_idx not in track_cc7_volume:
-                        track_cc7_volume[logical_idx] = val
-                    if msg.channel not in channel_cc7_volume:
-                        channel_cc7_volume[msg.channel] = val
-                elif msg.type in ("note_on", "note_off"):
-                    if logical_idx not in track_first_channel:
-                        track_first_channel[logical_idx] = msg.channel
-                    if msg.type == "note_on" and msg.velocity > 0:
-                        track_velocities.setdefault(logical_idx, []).append(msg.velocity)
-
                 abs_events.append((abs_tick, logical_idx, msg))
 
         abs_events.sort(key=lambda x: x[0])
@@ -503,7 +503,6 @@ class MidiProject:
         data_lsb: dict[int, int] = {ch: 0 for ch in range(16)}
 
         active_notes: dict[tuple[int, int, int], list[tuple[float, int, list[PitchBendPoint]]]] = {}
-        tracks_with_notes: set[int] = set()
         raw_lyric_items: list[tuple[float, str, bool]] = []
 
         tempo_points = [(0, 500000)]
@@ -515,7 +514,11 @@ class MidiProject:
                 current_ms += mido.tick2second(delta_ticks, tpb, current_tempo) * 1000.0
                 last_tick = tick
 
-            if msg.type == "set_tempo":
+            if msg.type == "program_change":
+                self.channel_programs.setdefault(msg.channel, msg.program)
+            elif msg.type == "set_tempo":
+                if msg.tempo <= 0:
+                    raise ValueError("Invalid MIDI tempo")
                 current_tempo = msg.tempo
                 tempo_points.append((tick, current_tempo))
                 if not first_bpm_set:
@@ -531,7 +534,9 @@ class MidiProject:
                     self.key_changes.append((current_ms, ks_val))
             elif msg.type == "control_change":
                 ch = msg.channel
-                if msg.control == 101:
+                if msg.control == 7:
+                    self.channel_volumes.setdefault(ch, msg.value)
+                elif msg.control == 101:
                     rpn_msb[ch] = msg.value
                 elif msg.control == 100:
                     rpn_lsb[ch] = msg.value
@@ -545,6 +550,7 @@ class MidiProject:
                 ch = msg.channel
                 raw_val = max(-8192, min(8191, int(msg.pitch)))
                 channel_pitch_raw[ch] = raw_val
+                self.channel_bends.setdefault(ch, []).append((current_ms, raw_val))
                 semi = (raw_val / 8192.0) * channel_bend_range.get(ch, 2.0)
                 for (_, a_ch, _), note_stack in active_notes.items():
                     if a_ch == ch:
@@ -559,15 +565,20 @@ class MidiProject:
                         raw_lyric_items.append((current_ms, clean, is_nl))
             elif msg.type == "note_on" and msg.velocity > 0:
                 key = (t_idx, msg.channel, msg.note)
+                channels = routes.setdefault(t_idx, [])
+                if msg.channel not in channels:
+                    channels.append(msg.channel)
+                channel_velocities.setdefault(msg.channel, []).append(msg.velocity)
                 init_raw = channel_pitch_raw.get(msg.channel, 0)
                 init_semi = (init_raw / 8192.0) * channel_bend_range.get(msg.channel, 2.0)
                 b_list = [PitchBendPoint(0.0, init_semi, init_raw)] if init_raw != 0 else []
                 active_notes.setdefault(key, []).append((current_ms, msg.velocity, b_list))
-                tracks_with_notes.add(t_idx)
             elif msg.type == "note_off" or (msg.type == "note_on" and msg.velocity == 0):
                 key = (t_idx, msg.channel, msg.note)
                 if key in active_notes and active_notes[key]:
                     start_ms, vel, b_list = active_notes[key].pop(0)
+                    if not active_notes[key]:
+                        del active_notes[key]
                     dur = max(35.0, current_ms - start_ms)
                     ev = NoteEvent(t_idx, msg.channel, msg.note, vel, start_ms, dur)
                     if any(abs(bp.semitones) >= 0.15 for bp in b_list):
@@ -587,34 +598,27 @@ class MidiProject:
 
         self._compute_staff_spelling_and_key(raw_file_key)
 
+        self._orig_key_changes = self.key_changes.copy()
         self._orig_song_key = self.song_key
         self._orig_key_pc = self._key_pc
         self._orig_key_is_minor = self._key_is_minor
 
-        sorted_tracks = sorted(tracks_with_notes)
-        for idx, t_idx in enumerate(sorted_tracks):
-            ch = track_first_channel.get(t_idx, t_idx % 16 if split_by_channel else idx % 16)
-            prog = track_first_program.get(t_idx, channel_first_program.get(ch, 0))
+        for ch, velocities in channel_velocities.items():
+            self.channel_programs.setdefault(ch, 0)
+            self.channel_volumes.setdefault(ch, round(sum(velocities) / len(velocities)))
+        self.original_programs = self.channel_programs.copy()
+        self.original_volumes = self.channel_volumes.copy()
+
+        for idx, t_idx in enumerate(sorted(routes)):
+            channels = tuple(routes[t_idx])
+            self.track_routes[t_idx] = channels
+            ch = next((c for c in channels if c != 9), 9)
+            prog = self.channel_programs[ch]
             default_name = "Drums (Ch 10)" if ch == 9 else GM_INSTRUMENTS[prog].split(": ", 1)[-1]
             if split_by_channel:
                 default_name = f"Ch {ch + 1}: {default_name}"
             self.tracks_info[t_idx] = track_names.get(t_idx, default_name)
             self.track_channels[t_idx] = ch
-            self.track_programs[t_idx] = prog
-            self.track_original_programs[t_idx] = prog
-
-            if t_idx in track_cc7_volume:
-                vol_127 = track_cc7_volume[t_idx]
-            elif ch in channel_cc7_volume:
-                vol_127 = channel_cc7_volume[ch]
-            elif t_idx in track_velocities and track_velocities[t_idx]:
-                vels = track_velocities[t_idx]
-                vol_127 = max(1, min(127, int(round(sum(vels) / len(vels)))))
-            else:
-                vol_127 = 100
-
-            self.track_volumes[t_idx] = vol_127
-            self.track_original_volumes[t_idx] = vol_127
             self.track_opacities[t_idx] = 1.0
 
             color_hex = self.DEFAULT_PALETTE[idx % len(self.DEFAULT_PALETTE)]
@@ -663,6 +667,12 @@ class MidiProject:
     def transpose_tracks(self, semitones: int, target_tracks: set[int] | None = None, record_history: bool = True):
         if semitones == 0:
             return
+        if record_history:
+            # One byte per pitch. Clamping cannot be reversed by subtraction.
+            self.transpose_history.append(TransposeState(
+                bytes(ev.note for ev in self.notes), self.song_key, self._key_pc,
+                self.prefer_flats_by_notes, tuple(self.key_changes),
+            ))
         affected = set(target_tracks) if target_tracks is not None else None
         for ev in self.notes:
             if ev.channel == 9:
@@ -672,31 +682,36 @@ class MidiProject:
         if affected is None:
             self._shift_song_key(semitones)
         self._assign_contextual_accidentals()
-        if record_history:
-            self.transpose_history.append((semitones, affected))
 
     def undo_transpose(self) -> bool:
         if not self.transpose_history:
             return False
-        semitones, affected = self.transpose_history.pop()
-        for ev in self.notes:
-            if ev.channel == 9:
-                continue
-            if affected is None or ev.track_idx in affected:
-                ev.note = max(21, min(108, ev.note - semitones))
-        if affected is None:
-            self._shift_song_key(-semitones)
+        state = self.transpose_history.pop()
+        for ev, pitch in zip(self.notes, state.pitches, strict=True):
+            ev.note = pitch
+        self.song_key = state.song_key
+        self._key_pc = state.key_pc
+        self.prefer_flats_by_notes = state.prefer_flats
+        self.key_changes = list(state.key_changes)
         self._assign_contextual_accidentals()
         return True
 
     def reset_transpose(self):
         for ev in self.notes:
             ev.note = ev.original_note
+        self.key_changes = self._orig_key_changes.copy()
         self.song_key = self._orig_song_key
         self._key_pc = self._orig_key_pc
         self._key_is_minor = self._orig_key_is_minor
         self._compute_staff_spelling_and_key(None if self.song_key_is_estimated else self._orig_song_key)
         self.transpose_history.clear()
+
+
+@dataclass
+class _Voice:
+    """One physical MIDI key can have several logical owners."""
+    last_start_ms: float
+    owners: dict[int, NoteEvent]
 
 
 class ReliableAudioEngine:
@@ -711,7 +726,7 @@ class ReliableAudioEngine:
         self._playing = False
         self._base_ms = 0.0
         self._start_perf = 0.0
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._wake_event = threading.Event()
         self._stop_flag = False
         self._outport = None
@@ -721,9 +736,16 @@ class ReliableAudioEngine:
         self.output_id = "auto"
         self.output_label = "Auto"
         self._note_starts: list[float] = []
+        self._next_note: int | None = None
+        self._seek_ms = 0.0
+        self._last_beat_idx = -1
+        self._paused_notes: list[NoteEvent] = []
+        self._click_timer: threading.Timer | None = None
         self._notes_ref = None
         self._notes_len = -1
 
+        self._voices: dict[tuple[int, int], _Voice] = {}
+        self._channel_pitch: dict[int, int] = {}
         self._init_backend()
         self._thread = threading.Thread(target=self._loop, daemon=True)
         self._thread.start()
@@ -759,44 +781,44 @@ class ReliableAudioEngine:
     def _start_fluidsynth(self) -> bool:
         try:
             import fluidsynth
-            sf_path = self._find_soundfont()
-            if not sf_path:
-                return False
-            fs = fluidsynth.Synth()
-            for setting_key, setting_val in (("audio.period-size", 256), ("audio.periods", 2)):
-                try:
-                    fs.setting(setting_key, setting_val)
-                except Exception:
-                    pass
-            if sys.platform.startswith("win"):
-                drivers = ("wasapi", "dsound", "winmm")
-            elif sys.platform == "darwin":
-                drivers = ("coreaudio", "portaudio")
-            else:
-                drivers = ("pulseaudio", "pipewire", "alsa", "jack")
-
-            started = False
-            for drv in drivers:
-                try:
-                    fs.start(driver=drv)
-                    started = True
-                    break
-                except Exception:
-                    continue
-            if not started:
-                fs.start()
-
-            sfid = fs.sfload(sf_path)
-            for ch in range(16):
-                bank = 128 if ch == 9 else 0
-                fs.program_select(ch, sfid, bank, 0)
-            self._fs = fs
-            self._sf_path = sf_path
-            self._fs_available = True
-            return True
-        except Exception:
-            self._fs = None
+        except (ImportError, OSError):
             return False
+        sf_path = self._find_soundfont()
+        if not sf_path:
+            return False
+
+        if sys.platform.startswith("win"):
+            drivers = ("wasapi", "dsound", "winmm")
+        elif sys.platform == "darwin":
+            drivers = ("coreaudio", "portaudio")
+        else:
+            drivers = ("pulseaudio", "pipewire", "alsa", "jack")
+
+        for driver in drivers:
+            fs = None
+            try:
+                fs = fluidsynth.Synth()
+                fs.setting("audio.period-size", 256)
+                fs.setting("audio.periods", 2)
+                fs.start(driver=driver)
+                # pyFluidSynth may return FLUID_OK even when the driver is null.
+                if not fs.audio_driver:
+                    continue
+                sfid = fs.sfload(sf_path)
+                if sfid < 0:
+                    return False
+                for ch in range(16):
+                    fs.program_select(ch, sfid, 128 if ch == 9 else 0, 0)
+                self._fs = fs
+                self._sf_path = sf_path
+                self._fs_available = True
+                return True
+            except Exception:
+                continue
+            finally:
+                if fs is not None and self._fs is not fs:
+                    fs.delete()
+        return False
 
     def _close_outputs(self):
         self._all_notes_off()
@@ -806,20 +828,38 @@ class ReliableAudioEngine:
             except Exception:
                 pass
             self._fs = None
-        if self._outport:
+        self._close_port()
+
+    def _close_port(self):
+        port, self._outport = self._outport, None
+        if port is not None:
             try:
-                self._outport.close()
-            except Exception:
-                pass
-            self._outport = None
+                port.close()
+            except Exception as exc:
+                logging.warning("Failed to close MIDI output: %s", exc)
+
+    def _send_port(self, message: mido.Message):
+        if self._outport is None:
+            return
+        try:
+            self._outport.send(message)
+        except Exception as exc:
+            # WinMM, Mido and RtMidi use different exceptions on disconnect.
+            logging.warning("MIDI output disconnected: %s", exc)
+            self._close_port()
+            self.output_id = "none"
+            self.output_label = "(No MIDI Output)"
+
+    def _apply_channel_locked(self, ch: int):
+        program = self.override_program
+        if program is None:
+            program = self.project.channel_programs[ch]
+        self._send_program(ch, program)
+        self._send_cc_volume(ch, self.project.channel_volumes[ch])
 
     def _apply_all_tracks_locked(self):
-        for t_idx in self.project.tracks_info:
-            ch = self.project.track_channels.get(t_idx, 0)
-            prog = self.override_program if self.override_program is not None else self.project.track_programs.get(t_idx, 0)
-            vol_127 = self.project.track_volumes.get(t_idx, 100)
-            self._send_program(ch, prog)
-            self._send_cc_volume(ch, vol_127)
+        for ch in sorted({ch for route in self.project.track_routes.values() for ch in route}):
+            self._apply_channel_locked(ch)
 
     def get_available_outputs(self) -> list[tuple[str, str]]:
         outputs: list[tuple[str, str]] = []
@@ -844,21 +884,20 @@ class ReliableAudioEngine:
         except Exception:
             pass
 
-        if not outputs:
+        if not outputs or self.output_id == "none":
             outputs.append(("none", "(No MIDI Output)"))
         return outputs
 
     def set_output_device(self, device_id: str) -> bool:
         with self._lock:
+            if self._stop_flag:
+                return False
             self._close_outputs()
-            if device_id == "fluidsynth" or (device_id == "auto" and self._start_fluidsynth()):
-                if device_id == "fluidsynth" and not self._start_fluidsynth():
-                    pass
-                else:
-                    self.output_id = "fluidsynth"
-                    self.output_label = "FluidSynth (Built-in SF2)"
-                    self._apply_all_tracks_locked()
-                    return True
+            if device_id in ("auto", "fluidsynth") and self._start_fluidsynth():
+                self.output_id = "fluidsynth"
+                self.output_label = "FluidSynth (Built-in SF2)"
+                self._apply_all_tracks_locked()
+                return True
 
             if device_id.startswith("winmm:") and sys.platform == "win32":
                 parts = device_id.split(":", 2)
@@ -869,9 +908,9 @@ class ReliableAudioEngine:
                     self.output_id = device_id
                     self.output_label = w_name
                     self._apply_all_tracks_locked()
-                    return True
+                    return self._outport is not None
                 except Exception:
-                    self._outport = None
+                    self._close_port()
 
             target_port = device_id[5:] if device_id.startswith("port:") else None
             try:
@@ -886,9 +925,9 @@ class ReliableAudioEngine:
                     self.output_id = f"port:{chosen}"
                     self.output_label = chosen
                     self._apply_all_tracks_locked()
-                    return True
+                    return self._outport is not None
             except Exception:
-                self._outport = None
+                self._close_port()
 
             if sys.platform == "win32":
                 for dev_id, pname in _enum_winmm_outputs():
@@ -897,9 +936,10 @@ class ReliableAudioEngine:
                         self.output_id = f"winmm:{dev_id}:{pname}"
                         self.output_label = pname
                         self._apply_all_tracks_locked()
-                        return True
+                        if self._outport is not None:
+                            return True
                     except Exception:
-                        continue
+                        self._close_port()
 
             self.output_id = "none"
             self.output_label = "(No MIDI Output)"
@@ -912,22 +952,22 @@ class ReliableAudioEngine:
         if self._fs:
             self._fs.noteon(ch, note, vel)
         elif self._outport:
-            self._outport.send(mido.Message("note_on", channel=ch, note=note, velocity=vel))
+            self._send_port(mido.Message("note_on", channel=ch, note=note, velocity=vel))
 
     def _send_note_off(self, ch: int, note: int):
         if self._fs:
             self._fs.noteoff(ch, note)
         elif self._outport:
-            self._outport.send(mido.Message("note_off", channel=ch, note=note, velocity=0))
+            self._send_port(mido.Message("note_off", channel=ch, note=note, velocity=0))
 
     def _send_pitch_bend(self, ch: int, raw_pitch: int):
         if ch == 9:
             return
         clamped = max(-8192, min(8191, int(raw_pitch)))
         if self._fs:
-            self._fs.pitch_bend(ch, clamped + 8192)
+            self._fs.pitch_bend(ch, clamped)
         elif self._outport:
-            self._outport.send(mido.Message("pitchwheel", channel=ch, pitch=clamped))
+            self._send_port(mido.Message("pitchwheel", channel=ch, pitch=clamped))
 
     def _send_program(self, ch: int, prog: int):
         if ch == 9:
@@ -935,211 +975,261 @@ class ReliableAudioEngine:
         if self._fs:
             self._fs.program_change(ch, prog)
         elif self._outport:
-            self._outport.send(mido.Message("program_change", channel=ch, program=prog))
+            self._send_port(mido.Message("program_change", channel=ch, program=prog))
 
     def _send_cc_volume(self, ch: int, vol_0_127: int):
         val = max(0, min(127, int(vol_0_127)))
         if self._fs:
             self._fs.cc(ch, 7, val)
         elif self._outport:
-            self._outport.send(mido.Message("control_change", channel=ch, control=7, value=val))
-
-    def apply_track_instrument_and_volume(self, track_idx: int):
-        ch = self.project.track_channels.get(track_idx, 0)
-        prog = self.override_program if self.override_program is not None else self.project.track_programs.get(track_idx, 0)
-        vol_127 = self.project.track_volumes.get(track_idx, 100)
-        with self._lock:
-            self._send_program(ch, prog)
-            self._send_cc_volume(ch, vol_127)
+            self._send_port(mido.Message("control_change", channel=ch, control=7, value=val))
 
     def set_track_program(self, track_idx: int, program: int):
-        self.project.track_programs[track_idx] = program
-        self.apply_track_instrument_and_volume(track_idx)
+        with self._lock:
+            for ch in self.project.track_routes[track_idx]:
+                if ch != 9:
+                    self.project.channel_programs[ch] = program
+                    if self.override_program is None:
+                        self._send_program(ch, program)
 
     def set_track_volume(self, track_idx: int, volume_127: int):
-        self.project.track_volumes[track_idx] = max(0, min(127, int(volume_127)))
-        self.apply_track_instrument_and_volume(track_idx)
+        volume = max(0, min(127, int(volume_127)))
+        with self._lock:
+            for ch in self.project.track_routes[track_idx]:
+                self.project.channel_volumes[ch] = volume
+                self._send_cc_volume(ch, volume)
+
+    def reset_track_settings(self, track_idx: int):
+        with self._lock:
+            for ch in self.project.track_routes[track_idx]:
+                self.project.channel_programs[ch] = self.project.original_programs[ch]
+                self.project.channel_volumes[ch] = self.project.original_volumes[ch]
+                self._apply_channel_locked(ch)
 
     def set_override_program(self, program: int | None):
-        self.override_program = program
-        for t_idx in self.project.tracks_info:
-            self.apply_track_instrument_and_volume(t_idx)
+        with self._lock:
+            self.override_program = program
+            self._apply_all_tracks_locked()
 
     def play_metronome_click(self, strong: bool = False):
+        """Count-in only. Ignore stale callbacks after a seek or output change."""
         note = 76 if strong else 77
-        vel = 110 if strong else 80
-        with self._lock:
-            self._send_note_on(9, note, vel)
-        threading.Timer(0.06, lambda: self._safe_note_off(9, note)).start()
 
-    def _safe_note_off(self, ch: int, note: int):
+        def finish():
+            with self._lock:
+                if not self._stop_flag and self._click_timer is timer:
+                    self._click_timer = None
+                    self._send_note_off(9, note)
+
         with self._lock:
-            self._send_note_off(ch, note)
+            if self._stop_flag or self._playing or self._click_timer is not None:
+                return
+            self._send_note_on(9, note, 110 if strong else 80)
+            timer = threading.Timer(0.06, finish)
+            self._click_timer = timer
+            timer.start()
 
     def is_playing(self) -> bool:
-        return self._playing
+        with self._lock:
+            return self._playing
 
     def get_current_ms(self) -> float:
-        if not self._playing:
-            return self._base_ms
-        elapsed = (time.perf_counter() - self._start_perf) * 1000.0 * self.speed
-        return self._base_ms + elapsed
+        with self._lock:
+            if not self._playing:
+                return self._base_ms
+            elapsed = (time.perf_counter() - self._start_perf) * 1000.0 * self.speed
+            return self._base_ms + elapsed
 
     def set_speed(self, new_speed: float):
-        cur = self.get_current_ms()
-        self.speed = max(0.25, min(2.0, new_speed))
-        if self._playing:
-            self._base_ms = cur
-            self._start_perf = time.perf_counter()
+        with self._lock:
+            if self._playing:
+                now = time.perf_counter()
+                self._base_ms += (now - self._start_perf) * 1000.0 * self.speed
+                self._start_perf = now
+            self.speed = max(0.25, min(2.0, new_speed))
 
     def seek(self, ms: float):
         with self._lock:
             self._all_notes_off()
-            self._base_ms = max(0.0, ms)
+            self._paused_notes.clear()
+            self._next_note = None
+            self._seek_ms = self._base_ms = max(0.0, ms)
             self._start_perf = time.perf_counter()
+            if self._notes_ref is not self.project.notes:
+                self._notes_ref = None
+                self._note_starts.clear()
 
     def play(self):
-        if self._playing:
-            return
         with self._lock:
+            if self._playing or self._stop_flag:
+                return
+            if self._click_timer is not None:
+                self._all_notes_off()
             self._apply_all_tracks_locked()
-            self._send_note_on(0, 60, 0)
             self._start_perf = time.perf_counter()
             self._playing = True
-        self._wake_event.set()
+            self._wake_event.set()
 
     def pause(self):
-        if not self._playing:
-            return
-        cur = self.get_current_ms()
         with self._lock:
+            if not self._playing:
+                return
+            self._base_ms = self.get_current_ms()
             self._playing = False
-            self._base_ms = cur
+            # A pause keeps the cursor. An explicit seek discards these tails.
+            self._paused_notes.extend(
+                ev for voice in self._voices.values() for ev in voice.owners.values()
+                if ev.channel != 9 and ev.start_ms + ev.duration_ms > self._base_ms
+            )
             self._all_notes_off()
 
-    def mute_track_now(self, track_idx: int):
-        ch = self.project.track_channels.get(track_idx, 0)
+    def _set_pitch_locked(self, ch: int, ms: float):
+        if ch == 9:
+            return
+        points = self.project.channel_bends.get(ch)
+        if not points:
+            return
+        idx = bisect.bisect_right(points, ms, key=itemgetter(0))
+        raw = points[idx - 1][1] if idx else 0
+        if raw != self._channel_pitch.get(ch, 0):
+            self._send_pitch_bend(ch, raw)
+            self._channel_pitch[ch] = raw
+
+    def _start_voice_locked(self, ev: NoteEvent, now: float, *, resuming=False):
+        key = (ev.channel, ev.note)
+        voice = self._voices.get(key)
+        if voice is None:
+            self._voices[key] = _Voice(ev.start_ms, {ev.track_idx: ev})
+        else:
+            # Several pitches may collapse onto the same key during transposition.
+            previous = voice.owners.get(ev.track_idx)
+            if previous is None or ev.start_ms + ev.duration_ms > previous.start_ms + previous.duration_ms:
+                voice.owners[ev.track_idx] = ev
+            if resuming or voice.last_start_ms == ev.start_ms:
+                return
+            self._send_note_off(*key)
+            voice.last_start_ms = ev.start_ms
+        self._set_pitch_locked(ev.channel, now)
+        self._send_note_on(*key, ev.velocity)
+
+    def _release_voices_locked(self, *, now: float | None = None, muted: set[int] | None = None):
+        sounding = set()
+        for key, voice in list(self._voices.items()):
+            for row, ev in list(voice.owners.items()):
+                if ((now is not None and ev.start_ms + ev.duration_ms <= now)
+                        or (muted is not None and row in muted)):
+                    del voice.owners[row]
+            if voice.owners:
+                sounding.add(key[0])
+            else:
+                del self._voices[key]
+                self._send_note_off(*key)
+        for ch, raw in self._channel_pitch.items():
+            if raw and ch not in sounding:
+                self._send_pitch_bend(ch, 0)
+                self._channel_pitch[ch] = 0
+        if now is not None:
+            for ch in sounding:
+                self._set_pitch_locked(ch, now)
+
+    def set_tracks_audible(self, tracks: Iterable[int], audible: bool):
         with self._lock:
-            for n in range(128):
-                self._send_note_off(ch, n)
-            self._send_pitch_bend(ch, 0)
+            if audible:
+                self.project.audible_tracks.update(tracks)
+            else:
+                muted = set(tracks)
+                self.project.audible_tracks.difference_update(muted)
+                self._release_voices_locked(muted=muted)
+                self._paused_notes = [ev for ev in self._paused_notes if ev.track_idx not in muted]
+
+    def mute_track_now(self, track_idx: int):
+        self.set_tracks_audible([track_idx], False)
 
     def _all_notes_off(self):
+        if self._click_timer is not None:
+            self._click_timer.cancel()
+            self._click_timer = None
+        self._voices.clear()
+        self._channel_pitch.clear()
         for ch in range(16):
             if self._fs:
                 self._fs.cc(ch, 123, 0)
-                self._fs.pitch_bend(ch, 8192)
+                self._fs.pitch_bend(ch, 0)
             elif self._outport:
-                self._outport.send(mido.Message("control_change", channel=ch, control=123, value=0))
-                self._outport.send(mido.Message("pitchwheel", channel=ch, pitch=0))
+                self._send_port(mido.Message("control_change", channel=ch, control=123, value=0))
+                self._send_port(mido.Message("pitchwheel", channel=ch, pitch=0))
 
     def _ensure_note_index(self):
         notes = self.project.notes
         if notes is not self._notes_ref or len(notes) != self._notes_len:
+            self._next_note = None
             self._notes_ref = notes
             self._notes_len = len(notes)
             self._note_starts = [ev.start_ms for ev in notes]
 
-    def _loop(self):
-        prev_ms = 0.0
-        active_end_times: dict[tuple[int, int, int], tuple[float, list[PitchBendPoint], float]] = {}
-        last_channel_pitch: dict[int, int] = {}
-        last_beat_idx = -1
+    def _advance_locked(self, cur_ms: float):
+        self._ensure_note_index()
+        notes = self.project.notes
+        if self._next_note is None:
+            self._next_note = bisect.bisect_left(self._note_starts, self._seek_ms)
+            self._last_beat_idx = -1
+        self._release_voices_locked(now=cur_ms)
+        for ev in self._paused_notes:
+            if (ev.start_ms + ev.duration_ms > cur_ms
+                    and ev.track_idx in self.project.audible_tracks
+                    and self.project.channel_volumes.get(ev.channel, 100) > 0):
+                self._start_voice_locked(ev, cur_ms, resuming=True)
+        self._paused_notes.clear()
 
-        while not self._stop_flag:
-            if not self._playing:
-                active_end_times.clear()
-                last_channel_pitch.clear()
-                last_beat_idx = -1
-                prev_ms = self._base_ms
-                self._wake_event.clear()
-                self._wake_event.wait(timeout=0.25)
+        while self._next_note < len(notes):
+            ev = notes[self._next_note]
+            if ev.start_ms > cur_ms:
+                break
+            self._next_note += 1
+            if ev.track_idx not in self.project.audible_tracks:
                 continue
 
-            cur_ms = self.get_current_ms()
-            if cur_ms < prev_ms - 5.0:
-                active_end_times.clear()
-                last_channel_pitch.clear()
-                last_beat_idx = -1
-                prev_ms = cur_ms
+            vol_127 = self.project.channel_volumes.get(ev.channel, 100)
+            if vol_127 <= 0:
+                continue
 
-            self._ensure_note_index()
-            notes = self.project.notes
-            start_idx = bisect.bisect_left(self._note_starts, prev_ms)
+            self._start_voice_locked(ev, cur_ms)
 
+        if self.metronome_enabled and self.project.bpm > 0:
+            beat_ms = 60000.0 / self.project.bpm
+            beat_idx = int(cur_ms / beat_ms)
+            if beat_idx != self._last_beat_idx and beat_idx >= 0:
+                self._last_beat_idx = beat_idx
+                beats_per_bar = max(1, self.project.time_sig[0])
+                strong = (beat_idx % beats_per_bar == 0)
+                note = 76 if strong else 77
+                if (9, note) not in self._voices:
+                    click = NoteEvent(-1, 9, note, 105 if strong else 75, cur_ms, 55.0)
+                    self._start_voice_locked(click, cur_ms)
+
+    def _loop(self):
+        # Keep references to the current song inside a single tick, not across waits.
+        while not self._stop_flag:
             with self._lock:
-                to_release = [k for k, (end_ms, _, _) in active_end_times.items() if cur_ms >= end_ms]
-                for k in to_release:
-                    _, ch, note = k
-                    _, b_pts, _ = active_end_times[k]
-                    self._send_note_off(ch, note)
-                    if b_pts and last_channel_pitch.get(ch, 0) != 0:
-                        self._send_pitch_bend(ch, 0)
-                        last_channel_pitch[ch] = 0
-                    del active_end_times[k]
-
-                for idx in range(start_idx, len(notes)):
-                    ev = notes[idx]
-                    if ev.start_ms > cur_ms:
-                        break
-                    if ev.track_idx not in self.project.audible_tracks:
-                        continue
-
-                    vol_127 = self.project.track_volumes.get(ev.track_idx, 100)
-                    if vol_127 <= 0:
-                        continue
-
-                    ch = self.project.track_channels.get(ev.track_idx, ev.channel)
-                    note_key = (ev.track_idx, ch, ev.note)
-                    if note_key in active_end_times:
-                        self._send_note_off(ch, ev.note)
-                    init_pitch = ev.bend_points[0].raw_pitch if ev.bend_points else 0
-                    if last_channel_pitch.get(ch, 0) != init_pitch:
-                        self._send_pitch_bend(ch, init_pitch)
-                        last_channel_pitch[ch] = init_pitch
-                    self._send_note_on(ch, ev.note, ev.velocity)
-                    active_end_times[note_key] = (ev.start_ms + ev.duration_ms, ev.bend_points, ev.start_ms)
-
-                for (_, ch, _), (_, b_pts, n_start) in active_end_times.items():
-                    if not b_pts:
-                        continue
-                    rel_ms = cur_ms - n_start
-                    target_raw = 0
-                    for bp in b_pts:
-                        if bp.offset_ms <= rel_ms:
-                            target_raw = bp.raw_pitch
-                        else:
-                            break
-                    if last_channel_pitch.get(ch, 0) != target_raw:
-                        self._send_pitch_bend(ch, target_raw)
-                        last_channel_pitch[ch] = target_raw
-
-                if self.metronome_enabled and self.project.bpm > 0:
-                    beat_ms = 60000.0 / self.project.bpm
-                    beat_idx = int(cur_ms / beat_ms)
-                    if beat_idx != last_beat_idx and beat_idx >= 0:
-                        last_beat_idx = beat_idx
-                        beats_per_bar = max(1, self.project.time_sig[0])
-                        strong = (beat_idx % beats_per_bar == 0)
-                        self._send_note_on(9, 76 if strong else 77, 105 if strong else 75)
-                        active_end_times[(-1, 9, 76 if strong else 77)] = (cur_ms + 55.0, [], cur_ms)
-
-            prev_ms = cur_ms
-            time.sleep(0.004)
+                playing = self._playing
+                if playing:
+                    self._advance_locked(self.get_current_ms())
+                else:
+                    self._wake_event.clear()
+            if playing:
+                time.sleep(0.004)
+            elif not self._stop_flag:
+                self._wake_event.wait()
 
     def shutdown(self):
-        self._stop_flag = True
-        self._playing = False
-        self._wake_event.set()
         with self._lock:
-            self._all_notes_off()
-        if self._fs:
-            try:
-                self._fs.delete()
-            except Exception:
-                pass
-        if self._outport:
-            try:
-                self._outport.close()
-            except Exception:
-                pass
+            if self._stop_flag:
+                return
+            self._stop_flag = True
+            self._playing = False
+            self._wake_event.set()
+        # Never join with the transport lock held.
+        self._thread.join()
+        with self._lock:
+            self._paused_notes.clear()
+            self._close_outputs()

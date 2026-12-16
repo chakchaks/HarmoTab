@@ -1,0 +1,87 @@
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from main import QApplication, HarmoTabApp
+from midi_engine import MidiProject, NoteEvent, MeasureEvent
+from canvas_widget import ModernTabCanvas
+
+
+class PdfTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = Path(folder.name) / "score.pdf"
+        self.path.write_bytes(b"previous document")
+        project = MidiProject()
+        project.notes = [NoteEvent(0, 0, 60, 90, 0, 9000)]
+        project.visible_tracks.add(0)
+        project.measures = [MeasureEvent(i + 1, 2000 * i, 4, 4) for i in range(6)]
+        self.window = Mock(project=project, canvas=ModernTabCanvas(project))
+        self.window.tr_text.side_effect = lambda key: key
+
+    def export(self, callback):
+        self.window._run_paged_export.side_effect = lambda writer, title: (
+            self.window.canvas.export_multipage_pdf(writer, callback)
+        )
+        with patch("main.QFileDialog.getSaveFileName", return_value=(str(self.path), "")):
+            HarmoTabApp.export_pdf_file(self.window)
+
+    def test_cancel_second_page_preserves_existing_file(self):
+        pages = []
+
+        def progress(page, total):
+            pages.append(page)
+            return page < 2
+
+        self.export(progress)
+        self.assertEqual(pages, [1, 2])
+        self.assertEqual(self.path.read_bytes(), b"previous document")
+
+    def test_success_replaces_file(self):
+        self.export(lambda page, total: True)
+        result = self.path.read_bytes()
+        self.assertTrue(result.startswith(b"%PDF-"))
+        self.assertTrue(result.rstrip().endswith(b"%%EOF"))
+
+    def test_hidden_tracks_preserve_file(self):
+        self.window.project.visible_tracks.clear()
+        with patch("main.QMessageBox.information") as info:
+            self.export(lambda page, total: True)
+            info.assert_called_once()
+        self.assertEqual(self.path.read_bytes(), b"previous document")
+
+    def test_late_cancellation_preserves_previous_file(self):
+        # A Qt event can cancel export after the last progress callback.
+        progress = Mock()
+        progress.wasCanceled.return_value = False
+
+        def render(device, progress_callback):
+            self.assertTrue(progress_callback(1, 1))
+            progress.wasCanceled.return_value = True
+            return True
+
+        self.window._run_paged_export.side_effect = lambda device, title: (
+            HarmoTabApp._run_paged_export(self.window, device, title)
+        )
+        with patch("main.QFileDialog.getSaveFileName", return_value=(str(self.path), "")), \
+             patch("main.QProgressDialog", return_value=progress), \
+             patch.object(self.window.canvas, "export_multipage_pdf", render):
+            HarmoTabApp.export_pdf_file(self.window)
+        self.assertEqual(self.path.read_bytes(), b"previous document")
+
+    def test_implicit_extension_does_not_silently_replace_existing_file(self):
+        with patch("main.QFileDialog.getSaveFileName", return_value=(str(self.path.with_suffix("")), "")), \
+             patch("main.QMessageBox.question", return_value=0) as confirm:
+            HarmoTabApp.export_pdf_file(self.window)
+        confirm.assert_called_once()
+        self.window._run_paged_export.assert_not_called()
+        self.assertEqual(self.path.read_bytes(), b"previous document")

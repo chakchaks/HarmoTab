@@ -944,8 +944,9 @@ class ModernTabCanvas(QWidget):
                     painter.end()
                     return False
             QCoreApplication.processEvents()
-            if page_idx > 0:
-                device.newPage()
+            if page_idx > 0 and not device.newPage():
+                painter.end()
+                return False
 
             start_bar_i = page_idx * bars_per_page
             end_bar_i = min(total_bars, (page_idx + 1) * bars_per_page)
@@ -990,5 +991,4 @@ class ModernTabCanvas(QWidget):
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawRect(content_rect)
 
-        painter.end()
-        return True
+        return painter.end()
