@@ -9,7 +9,8 @@ import mido
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from main import QApplication, HarmoTabApp, QSettings, ReliableAudioEngine
+from main import QApplication, HarmoTabApp, QSettings
+from midi_engine import MidiProject, ReliableAudioEngine
 
 
 class TimingWindowTests(unittest.TestCase):
@@ -34,7 +35,7 @@ class TimingWindowTests(unittest.TestCase):
             mido.MetaMessage("time_signature", numerator=3, denominator=4),
             mido.MetaMessage("time_signature", numerator=6, denominator=8, time=1440),
         ])
-        mid.add_track().extend([mido.Message("note_on"), mido.Message("note_off", time=4800)])
+        mid.add_track().extend([mido.Message("note_on"), mido.Message("note_off", time=5760)])
         path = Path(folder.name) / "meter.mid"
         mid.save(path)
         w.load_midi_path(str(path))
@@ -118,3 +119,41 @@ class TimingWindowTests(unittest.TestCase):
             timer.call_args_list[1].args[1]()
         self.assertEqual([(args[0].type, args[0].note) for args, _ in engine._outport.send.call_args_list],
                          [("note_on", 76), ("note_off", 76), ("note_on", 77), ("note_off", 77)])
+
+    def test_screen_and_print_use_actual_beat_positions(self):
+        from PyQt6.QtCore import QRectF
+        from PyQt6.QtGui import QImage, QPainter
+
+        canvas = self.window.canvas
+        mid = mido.MidiFile(type=0, ticks_per_beat=480)
+        mid.add_track().extend([mido.MetaMessage("set_tempo", tempo=1_000_000, time=240),
+                                mido.MetaMessage("time_signature", numerator=3, time=960)])
+        project = MidiProject()
+        project._parse_midi(mid)
+        self.window.project.replace_with(project)
+        for printing in (False, True):
+            with self.subTest(printing=printing):
+                image = QImage(600, 480, QImage.Format.Format_ARGB32)
+                painter = QPainter(image)
+                recorder = Mock(wraps=painter)
+                try:
+                    canvas.render_viewport_slice(recorder, 0, 2250, QRectF(0, 0, 600, 480),
+                                                 0.2, 16, 12, is_printing=printing)
+                finally:
+                    painter.end()
+                lines = [x1 - canvas.left_margin for (x1, y1, x2, _), _kwargs in recorder.drawLine.call_args_list
+                         if x1 == x2 and y1 == 22]
+                self.assertEqual(lines, [150, 350])  # Beats at 750 and 1750 ms before the change at 2250.
+
+    def test_pdf_page_turn_at_actual_fifth_bar(self):
+        from PyQt6.QtGui import QPdfWriter
+
+        canvas = self.window.canvas
+        # Bar starts: 0, 1000, 4000, 7000, 10000, 13000 ms.
+        with tempfile.TemporaryDirectory() as tmp:
+            writer = QPdfWriter(str(Path(tmp) / "meter.pdf"))
+            with patch.object(canvas, "render_viewport_slice", wraps=canvas.render_viewport_slice) as draw:
+                self.assertTrue(canvas.export_multipage_pdf(writer))
+            del writer
+        self.assertEqual([(c.kwargs["start_ms"], c.kwargs["end_ms"]) for c in draw.call_args_list],
+                         [(0, 10_000), (10_000, 13_000)])

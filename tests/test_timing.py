@@ -1,3 +1,4 @@
+from io import BytesIO
 import unittest
 from unittest.mock import patch
 
@@ -163,3 +164,46 @@ class MetronomeTests(unittest.TestCase):
         self.player(meter(6, 32), mido.MetaMessage("set_tempo", tempo=320_000))
         self.advance(0, 40, 80, 120, 160, 200, 240)
         self.assertEqual([note for _, _, note, _ in self.clicks], [76, 77, 77, 77, 77, 77, 76])
+
+
+class TimelineIntegrationTests(unittest.TestCase):
+    def test_shared_timestamps_after_multiple_tempo_changes(self):
+        source = mido.MidiFile(type=1, ticks_per_beat=480)
+        source.add_track().extend([
+            mido.MetaMessage("set_tempo", tempo=1_000_000, time=240),
+            mido.MetaMessage("set_tempo", tempo=500_000, time=720),
+            meter(6, 8, time=240),
+            mido.MetaMessage("set_tempo", tempo=250_000, time=720),
+        ])
+        source.add_track().extend([
+            mido.Message("note_on", note=60),
+            mido.Message("pitchwheel", pitch=2048, time=1200),
+            mido.Message("control_change", control=7, value=72),
+            mido.Message("program_change", program=22),
+            mido.MetaMessage("lyrics", text="Hello"),
+            mido.Message("note_on", note=62),
+            mido.Message("note_off", note=60, time=720),
+            mido.Message("note_off", note=62, time=720),
+            mido.MetaMessage("lyrics", text="End"),
+        ])
+        merged = mido.MidiFile(type=0, ticks_per_beat=480)
+        merged.tracks.append(mido.merge_tracks(source.tracks))
+        for mid in (source, merged):
+            with self.subTest(midi_type=mid.type):
+                data = BytesIO()
+                mid.save(file=data)
+                data.seek(0)
+                p = MidiProject()
+                p._parse_midi(mido.MidiFile(file=data))
+                # Tick 1200: 250 + 1500 + 250 ms. Tick 2640: 2000 + 750 + 375 ms.
+                self.assertEqual(p.measures[0].beat_ms, (0, 750, 1750))
+                self.assertEqual(p.measures[1].beat_ms, (2000, 2250, 2500, 2750, 2875, 3000))
+                self.assertEqual(p.measures[2].ms, 3125)
+                self.assertEqual([n.start_ms for n in p.notes], [0, 2000])
+                self.assertEqual([n.duration_ms for n in p.notes], [2750, 1125])
+                self.assertEqual([lyric.ms for lyric in p.lyrics], [2000, 3125])
+                self.assertEqual([c.ms for c in p.channel_events], [2000, 2000])
+                self.assertEqual(p.notes[0].bend_points[0].offset_ms, 2000)
+                self.assertEqual(p.channel_bends[0], [(2000, 2048)])
+                self.assertEqual(p.total_duration_ms, 3125)
+                self.assertEqual(p.count_in_at_ms(2750), (6, 125))
