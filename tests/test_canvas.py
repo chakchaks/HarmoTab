@@ -60,7 +60,7 @@ class CanvasTests(unittest.TestCase):
             painter.end()
         return painter
 
-    def test_playback_reuses_score_only_until_attack_release_or_rewind(self):
+    def test_playback_updates_attacks_and_releases_in_place(self):
         c = self.canvas
         c.resize(750, 500)
         c.set_scroll_y(440)
@@ -88,11 +88,67 @@ class CanvasTests(unittest.TestCase):
         self.assertNotEqual(active, resting)
         self.assertEqual(frame(1499), active)
         self.assertEqual(frame(1500), resting)
+        self.assertIs(c._strip, before)
         self.assertEqual(frame(1000), active)
+        self.assertIsNot(c._strip, before)
         c.project.visible_tracks.clear()
         self.assertNotEqual(frame(1000), active)
         c.set_playback_active(False)
         self.assertIsNone(c._strip)
+
+    def test_partial_refresh_matches_fresh_chords_bends_and_skipped_attacks(self):
+        c = self.canvas
+        c.resize(740, 500)
+        c.set_scroll_y(440)
+        c.px_per_ms = 0.2
+        c.playhead_mode = "progress_tabs"
+        c.compact_holes = True
+        c.project.notes = [
+            NoteEvent(0, 0, 63, 90, 0, 2700),
+            NoteEvent(1, 1, 66, 90, 600, 680),
+            NoteEvent(1, 1, 67, 90, 800, 550),
+            NoteEvent(1, 1, 68, 90, 950, 80),
+            NoteEvent(2, 2, 66, 90, 1400, 80),
+        ]
+        c.project.notes[0].prefer_flat = True
+        c.project.notes[2].bend_points = [PitchBendPoint(150, -2, -8192)]
+        c.project.visible_tracks = {0, 1, 2}
+        c.project.track_opacities[1] = 0.55
+        c.set_playback_active(True)
+        for selected in (None, 1):
+            c.set_highlighted_track(selected)
+            c.playhead_ms = 580
+            c.grab()
+            cached = c._strip
+            for ms in (600, 801, 1060, 1280, 1350, 1600):
+                with self.subTest(selected=selected, ms=ms):
+                    c.playhead_ms = ms
+                    incremental = c.grab().toImage()
+                    self.assertIs(c._strip, cached)
+                    c._strip = None
+                    fresh = c.grab().toImage()
+                    c._strip = cached
+                    self.assertEqual(incremental, fresh)
+
+    def test_scroll_recycles_middle_and_paints_new_right_edge(self):
+        c = self.canvas
+        c.resize(740, 500)
+        c.set_scroll_y(440)
+        c.px_per_ms = 0.2
+        c.project.visible_tracks = {0}
+        c.project.notes = [NoteEvent(0, 0, 60, 90, start, 150)
+                           for start in (0, 1400, 3400, 3500, 3800)]
+        c.set_playback_active(True)
+        c.grab()
+        cached = c._strip
+        for ms in (300, 600):
+            c.view_start_ms = ms
+            incremental = c.grab().toImage()
+            self.assertIs(c._strip, cached)
+            c._strip = None
+            fresh = c.grab().toImage()
+            c._strip = cached
+            self.assertEqual(incremental, fresh)
 
     def test_scrolled_bend_left_edge_matches_fresh_paint_after_zoom_and_scroll(self):
         c = self.canvas

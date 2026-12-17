@@ -85,6 +85,14 @@ class _Tab:
     active: bool
     path: QPainterPath | None
 
+    def paint_bounds(self, accidental_width):
+        area = self.path.boundingRect() if self.path is not None else QRectF(self.box)
+        area.setRight(max(area.right(), self.label_box.right()))
+        if self.accidental and self.highlighted:
+            area.setRight(max(area.right(), self.box.left() + accidental_width))
+            area.setTop(min(area.top(), self.box.top() - self.box.height()))
+        return area.adjusted(-3, -3, 3, 3).toAlignedRect()
+
     def avoid(self, front: "_Tab"):
         """Only the part of the foreground tab over the text can hide it."""
         area = self.label_box
@@ -128,19 +136,19 @@ class _ScorePatch:
                 continue
             body = tab.path.boundingRect() if tab.path is not None else tab.box
             bodies |= QRegion(body.toAlignedRect())
-            area = body.united(tab.box)
-            area.setRight(max(area.right(), tab.label_box.right()))
-            if tab.accidental:
-                area.setRight(max(area.right(), tab.box.left() + accidental_width))
-                area.setTop(min(area.top(), tab.box.top() - tab.box.height()))
-            damage |= QRegion(area.adjusted(-3, -3, 3, 3).toAlignedRect())
+            damage |= QRegion(tab.paint_bounds(accidental_width))
 
         for tab in tabs:
             if tab.event in self.changed:
                 continue
+            # Only the part over the actual note participates in _Tab.avoid.
+            width = min(tab.box.width(), tab.label_box.width() - 3)
+            if width <= 3:
+                continue
             label = QRectF(tab.box)
-            label.setWidth(tab.label_box.width())
+            label.setWidth(width)
             if bodies.intersects(label.toAlignedRect()):
+                label.setWidth(tab.label_box.width())
                 damage |= QRegion(label.adjusted(-2, -2, 2, 2).toAlignedRect())
         return damage.intersected(QRegion(self.bounds))
 
@@ -159,12 +167,12 @@ def _layout_tabs(items: list[_Tab], printing: bool) -> list[_Tab]:
         bottom = y + height
         order = layer(tab)
         nearby = [entry for entry in nearby if entry[0] > x]
-        for _, top, low, priority, other in nearby:
+        for _, top, other_bottom, priority, other in nearby:
             if y == top and other.box.left() < x:
                 if other.label_box.right() > x:
                     # Shorten only the text, never the duration.
                     other.label_box.setRight(max(other.label_box.left() + 1, x - 1))
-            elif tab.path is None and other.path is None and (y >= low or bottom <= top):
+            elif tab.path is None and other.path is None and (y >= other_bottom or bottom <= top):
                 continue
             elif priority > order:
                 tab.avoid(other)
@@ -723,21 +731,23 @@ class ModernTabCanvas(QWidget):
             row_height=self.row_height,
             font_px=int(self.tab_font_size * 1.3),
             is_printing=False,
-            override_playhead_ms=playhead_ms, patch=patch,
+            override_playhead_ms=playhead_ms,
+            patch=patch,
         )
         painter.restore()
         return result
 
-    def _changed_tabs(self, strip, playhead_ms):
+    def _changed_tabs(self, strip, playhead_ms, right_ms):
         """Find attacks and releases since the last painted frame."""
         before = strip.playhead_ms
         if playhead_ms == before:
             return None
         notes = self.project.notes
         changed = set()
-        for index in range(self._get_note_search_range(before), len(notes)):
+        first = self._get_note_search_range(max(before, strip.start_ms))
+        for index in range(first, len(notes)):
             note = notes[index]
-            if note.start_ms > playhead_ms:
+            if note.start_ms > playhead_ms or note.start_ms >= right_ms:
                 break
             end = note.start_ms + note.duration_ms
             if end <= strip.start_ms or note.track_idx not in self.project.visible_tracks:
@@ -752,7 +762,7 @@ class ModernTabCanvas(QWidget):
             return None
 
         left = max(strip.start_ms, min(n.start_ms for n in changed))
-        right = max(n.start_ms + n.duration_ms for n in changed)
+        right = min(right_ms, max(n.start_ms + n.duration_ms for n in changed))
         span = strip.label_span
         bounds = QRectF(self.left_margin + (left - strip.start_ms) * self.px_per_ms - span,
                         self.scroll_y, (right - left) * self.px_per_ms + 2 * span, self.height())
@@ -763,7 +773,8 @@ class ModernTabCanvas(QWidget):
         w, h = self.width(), self.height()
         ratio = self.devicePixelRatioF()
         ahead = 48
-        width = w + ahead + 12  # Keep strokes clipped at the bitmap edge off-screen.
+        bleed = 12  # Keep strokes clipped at the bitmap edge off-screen.
+        width = w + ahead + bleed
         # Limit the extra backing store to about 46 MiB even at high DPI.
         if (not self._playing or not self.project.notes
                 or width * h * ratio ** 2 > 12_000_000):
@@ -808,10 +819,11 @@ class ModernTabCanvas(QWidget):
                 strip.start_ms = start_ms
                 span = strip.label_span
                 patches.append(_ScorePatch(QRect(0, self.scroll_y, self.left_margin + span, h), span))
-                exposed = math.ceil(shift) + 12
+                exposed = math.ceil(shift) + bleed
                 patches.append(_ScorePatch(QRect(width - exposed, self.scroll_y, exposed, h), span))
                 shift = 0
-            damage = self._changed_tabs(strip, playhead_ms)
+            right_ms -= shift / self.px_per_ms
+            damage = self._changed_tabs(strip, playhead_ms, right_ms)
             if damage is not None:
                 patches.append(damage)
             strip.playhead_ms = playhead_ms
@@ -821,7 +833,7 @@ class ModernTabCanvas(QWidget):
                 try:
                     for patch in patches:
                         strip.label_span = self._draw_score(
-                            target, strip.start_ms, right_ms - shift / self.px_per_ms,
+                            target, strip.start_ms, right_ms,
                             width + lookahead, playhead_ms, patch)
                 finally:
                     target.end()
@@ -1026,8 +1038,11 @@ class ModernTabCanvas(QWidget):
         first_ms, last_ms = start_ms, end_ms
         if patch is not None:
             bounds, span = patch.bounds, patch.span
-            first_ms = max(start_ms, start_ms + (bounds.left() - left_pad - 2 * span) / px_per_ms)
-            last_ms = min(end_ms, start_ms + (bounds.right() + span - left_pad + 2) / px_per_ms)
+            first_ms = max(start_ms, start_ms + (bounds.left() - left_pad - span) / px_per_ms)
+            # A previously unseen label entering from the right can be wider
+            # than any label in the current cache. Use the full lookahead there.
+            if bounds.right() < self.width():
+                last_ms = min(end_ms, start_ms + (bounds.right() + span - left_pad + 2) / px_per_ms)
         start_note_idx = self._get_note_search_range(first_ms)
         for n_i in range(start_note_idx, len(notes_list)):
             ev = notes_list[n_i]
@@ -1060,8 +1075,7 @@ class ModernTabCanvas(QWidget):
             if patch is not None and not ev.bend_points:
                 if y > bounds.bottom() + box_h * 2 or y + 2 * box_h < bounds.top():
                     continue
-                if (note_end <= first_ms or
-                        x + max(span, (vis_end - vis_start) * px_per_ms) < bounds.left() - span):
+                if note_end <= first_ms and x + span < bounds.left():
                     continue
 
             t_key = (ev.note, self.harp_type, self.harp_key, self.tab_display_mode, note_prefer_flats)
@@ -1111,10 +1125,16 @@ class ModernTabCanvas(QWidget):
 
         ordered = _layout_tabs(items, is_printing)
         if patch is not None:
-            region = patch.region(items, QFontMetrics(acc_font).maxWidth())
+            acc_metrics = QFontMetrics(acc_font)
+            accidental_width = max(acc_metrics.horizontalAdvance(g) for g in ("♯", "♭")) + 2
+            region = patch.region(items, accidental_width)
+            if region.isEmpty():
+                painter.restore()
+                return span
             painter.setClipRegion(region, Qt.ClipOperation.IntersectClip)
 
         painter.fillRect(target_rect, bg_color)
+
         for d_idx in range(min_d, max_d + 1):
             y_center = (max_d - d_idx) * row_height + top_offset + row_height / 2
 
@@ -1196,11 +1216,8 @@ class ModernTabCanvas(QWidget):
             ev, label, action, accidental = tab.event, tab.label, tab.action, tab.accidental
             playable, is_hi, is_active = tab.playable, tab.highlighted, tab.active
             x, y, raw_w, _ = tab.box.getRect()
-            if patch is not None:
-                area = tab.path.boundingRect() if tab.path is not None else tab.box
-                area = area.united(tab.label_box).adjusted(-3, -box_h, 3, 3)
-                if not region.intersects(area.toAlignedRect()):
-                    continue
+            if patch is not None and not region.intersects(tab.paint_bounds(accidental_width)):
+                continue
             track_opacity = self.project.track_opacities.get(ev.track_idx, 1.0)
             if highlight_played and not at_rest and ev.start_ms <= cur_ms:
                 # Keep the active outline, but use the same fill before and
