@@ -96,6 +96,10 @@ BUILTIN_TRANSLATIONS = {
         "key_auto_suffix": " (авто)",
         "lbl_tab_view": "Вигляд табів:",
         "view_holes": "Отвори (+4 / -3'')",
+        "view_holes_compact": "Отвори (⁺5< / ⁻3)",
+        "lbl_hole_style": "Підписи отворів на екрані",
+        "holes_classic": "Класичні (+<5)",
+        "holes_compact": "Компактні (⁺5<)",
         "view_notes": "Назви нот (C4 / G5)",
         "lbl_color": "Колір:",
         "color_track": "За доріжкою",
@@ -236,6 +240,10 @@ BUILTIN_TRANSLATIONS = {
         "key_auto_suffix": " (est.)",
         "lbl_tab_view": "Tab view:",
         "view_holes": "Holes (+4 / -3'')",
+        "view_holes_compact": "Holes (⁺5< / ⁻3)",
+        "lbl_hole_style": "On-screen hole labels",
+        "holes_classic": "Classic (+<5)",
+        "holes_compact": "Compact (⁺5<)",
         "view_notes": "Note names (C4 / G5)",
         "lbl_color": "Color:",
         "color_track": "By track",
@@ -511,6 +519,13 @@ class AppearanceSettingsDialog(QDialog):
         form = QFormLayout()
         form.setSpacing(12)
 
+        self.hole_style_combo = QComboBox()
+        self.hole_style_combo.addItem(app_window.tr_text("holes_classic"), False)
+        self.hole_style_combo.addItem(app_window.tr_text("holes_compact"), True)
+        self.hole_style_combo.setCurrentIndex(int(self.canvas.compact_holes))
+        self.hole_style_combo.currentIndexChanged.connect(self._on_hole_style_changed)
+        form.addRow(app_window.tr_text("lbl_hole_style"), self.hole_style_combo)
+
         self.font_combo = QFontComboBox()
         if self.font_combo.lineEdit():
             self.font_combo.lineEdit().setReadOnly(True)
@@ -620,6 +635,11 @@ class AppearanceSettingsDialog(QDialog):
         btn_close = buttons.addButton(app_window.tr_text("btn_close"), QDialogButtonBox.ButtonRole.AcceptRole)
         btn_close.clicked.connect(self.accept)
         layout.addWidget(buttons)
+
+    def _on_hole_style_changed(self):
+        self.canvas.compact_holes = self.hole_style_combo.currentData()
+        self.app_win._update_hole_mode_label()
+        self.canvas.invalidate_cache()
 
     def _on_font_changed(self, font: QFont):
         self.canvas.tab_font_family = font.family()
@@ -1652,7 +1672,7 @@ class HarmoTabApp(QMainWindow):
         self._refresh_meta_label()
 
         self.lbl_tab_view.setText(self.tr_text("lbl_tab_view"))
-        self.tab_display_combo.setItemText(0, self.tr_text("view_holes"))
+        self._update_hole_mode_label()
         self.tab_display_combo.setItemText(1, self.tr_text("view_notes"))
 
         self.lbl_color.setText(self.tr_text("lbl_color"))
@@ -1691,6 +1711,7 @@ class HarmoTabApp(QMainWindow):
         s.setValue("midi_out_device", self.midi_out_combo.currentData() or "auto")
         s.setValue("scroll_mode", self.scroll_mode_combo.currentData())
         s.setValue("tab_display_mode", self.tab_display_combo.currentData())
+        s.setValue("compact_holes", self.canvas.compact_holes)
         s.setValue("playhead_mode", self.canvas.playhead_mode)
         s.setValue("progress_position", self.canvas.progress_position)
         s.setValue("progress_width", self.canvas.progress_width)
@@ -1765,6 +1786,7 @@ class HarmoTabApp(QMainWindow):
         if idx >= 0:
             self.scroll_mode_combo.setCurrentIndex(idx)
 
+        self.canvas.compact_holes = flag("compact_holes", False)
         mode = text("playhead_mode")
         self.canvas.playhead_mode = mode if mode in self.canvas.PLAYHEAD_MODES else "vertical"
         position = text("progress_position")
@@ -1870,6 +1892,10 @@ class HarmoTabApp(QMainWindow):
     def on_metronome_toggled(self, checked: bool):
         self.engine.metronome_enabled = checked
         self.canvas.setFocus()
+
+    def _update_hole_mode_label(self):
+        key = "view_holes_compact" if self.canvas.compact_holes else "view_holes"
+        self.tab_display_combo.setItemText(0, self.tr_text(key))
 
     def on_tab_display_mode_changed(self):
         self.canvas.tab_display_mode = self.tab_display_combo.currentData()

@@ -6,7 +6,7 @@ from operator import attrgetter
 from typing import TYPE_CHECKING
 
 from PyQt6.QtWidgets import QWidget
-from PyQt6.QtGui import QPainter, QColor, QPen, QFont, QBrush, QFontMetrics, QPainterPath, QPixmap
+from PyQt6.QtGui import QPainter, QColor, QPen, QFont, QBrush, QFontMetrics, QPainterPath, QPixmap, QTransform
 from PyQt6.QtCore import Qt, QLineF, QPointF, QRectF, pyqtSignal, QCoreApplication
 from PyQt6.QtPrintSupport import QPrinter
 from harmonica_models import HarmonicaMapper
@@ -18,6 +18,43 @@ if TYPE_CHECKING:
 
 _BEND_STEPS_PER_SEMITONE = 0.58
 _LABEL_ALIGN = Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft
+
+
+@dataclass(slots=True)
+class _CompactHole:
+    """Reusable glyphs for the small breath sign and the full-size fingering."""
+    breath: QPainterPath
+    number: QPainterPath
+    width: float
+    height: float
+
+    @classmethod
+    def create(cls, label: str, font: QFont, small_font: QFont):
+        # The mapper keeps the canonical notation for printing and playback.
+        # Move just the slide marker. Low-register dots and bend marks stay
+        # with the hole, even for two-digit numbers.
+        text = label[2:] + "<" if label[1:2] == "<" else label[1:]
+        sign = QPainterPath()
+        sign.addText(0.0, 0.0, small_font, "+" if label[0] == "+" else "−")
+        body = QPainterPath()
+        body.addText(0.0, 0.0, font, text)
+        mark, digits = sign.boundingRect(), body.boundingRect()
+        offset = mark.width() + 1.0
+        sign.translate(-mark.left(), -mark.center().y())
+        body.translate(offset - digits.left(), -digits.center().y())
+        return cls(sign, body, offset + digits.width(), max(1.0, digits.height()))
+
+    def fit(self, rect: QRectF) -> QPainterPath:
+        # Anchor both parts in the exposed area after overlap resolution.
+        # Narrow attacks compress horizontally without losing the last digit.
+        sy = min(1.0, max(1.0, rect.height() - 4.0) / self.height)
+        sx = min(sy, max(0.5, rect.width() - 1.0) / self.width)
+        sign_y = min(rect.height() / 2, 2.0 + 0.33 * self.height * sy)
+        path = self.breath.translated(0.0, sign_y / sy)
+        path.addPath(self.number.translated(0.0, rect.height() / (2 * sy)))
+        transform = QTransform.fromTranslate(rect.x(), rect.y())
+        transform.scale(sx, sy)
+        return transform.map(path)
 
 
 @dataclass(slots=True)
@@ -267,6 +304,7 @@ class ModernTabCanvas(QWidget):
         self.harp_key = "C"
         self.color_mode = "track"
         self.tab_display_mode = "holes"
+        self.compact_holes = False
         self.accidental_mode = "auto"
         self.highlighted_track: int | None = None
         self.playhead_ms = 0.0
@@ -313,7 +351,8 @@ class ModernTabCanvas(QWidget):
         self._tab_cache: dict[tuple[int, str, str, str, bool], dict] = {}
         self._staff_cache: dict[tuple[int, bool], tuple[int, str]] = {}
         self._font_cache: dict[tuple[str, int, bool, int], QFont] = {}
-        self._label_widths: dict[tuple[str, int], dict[str, int]] = {}
+        self._label_widths: dict[tuple[str, int, bool], dict[str, int]] = {}
+        self._hole_glyphs: dict[tuple[str, int], dict[str, _CompactHole]] = {}
         self._notes_ref = None
         self._latest_ends = array("d")
         self._playing = False
@@ -329,6 +368,7 @@ class ModernTabCanvas(QWidget):
         self._staff_cache.clear()
         self._font_cache.clear()
         self._label_widths.clear()
+        self._hole_glyphs.clear()
         self._strip = None
         self._notes_ref = None
         self.update()
@@ -651,7 +691,7 @@ class ModernTabCanvas(QWidget):
         view = (w, h, ratio, self.scroll_y, self.row_height, self.px_per_ms, self.left_margin,
                 id(self.project.notes), len(self.project.notes), frozenset(self.project.visible_tracks),
                 self.highlighted_track, self.tab_font_family, self.tab_font_size,
-                self.tab_height_scale, self.tab_display_mode, self.color_mode,
+                self.tab_height_scale, self.tab_display_mode, self.compact_holes, self.color_mode,
                 self.accidental_mode, self.harp_type, self.harp_key)
         strip = self._strip
         shift = round((start_ms - strip.start_ms) * self.px_per_ms * ratio) / ratio if strip else 0
@@ -939,7 +979,11 @@ class ModernTabCanvas(QWidget):
         tab_font = self._make_px_font(self.tab_font_family, font_px, bold=True)
         acc_font = self._make_px_font("Sans", max(10, int(font_px * 0.78)), bold=True)
         fm = QFontMetrics(tab_font)
-        widths = self._label_widths.setdefault((self.tab_font_family, font_px), {})
+        compact = self.compact_holes and self.tab_display_mode == "holes" and not is_printing
+        widths = self._label_widths.setdefault((self.tab_font_family, font_px, compact), {})
+        if compact:
+            glyphs = self._hole_glyphs.setdefault((self.tab_font_family, font_px), {})
+            sign_font = self._make_px_font(self.tab_font_family, round(font_px * 0.62), bold=True)
         box_h = max(row_height * self.tab_height_scale, fm.height() + 3)
 
         cur_ms = override_playhead_ms if override_playhead_ms is not None else self.playhead_ms
@@ -994,7 +1038,11 @@ class ModernTabCanvas(QWidget):
                     action = "draw_bend" if semi_delta < 0 else "blow_bend"
 
             if label not in widths:
-                widths[label] = fm.horizontalAdvance(label)
+                if compact and playable and label.startswith(("+", "-")):
+                    glyphs[label] = _CompactHole.create(label, tab_font, sign_font)
+                    widths[label] = math.ceil(glyphs[label].width)
+                else:
+                    widths[label] = fm.horizontalAdvance(label)
             min_label_w = widths[label] + 6
             dur_w = (vis_end - vis_start) * px_per_ms
             raw_w = max(4.0, dur_w)
@@ -1086,7 +1134,8 @@ class ModernTabCanvas(QWidget):
                 painter.setFont(tab_font)
 
             label_h = tab.label_box.height()
-            shrink_label = label_h < box_h and label_h < fm.height() + 3
+            hole = glyphs.get(label) if compact else None
+            shrink_label = hole is None and label_h < box_h and label_h < fm.height() + 3
             if shrink_label:
                 # Shrink only this label when the exposed strip cannot fit the selected font.
                 size = int(tab_font.pixelSize() * (label_h - 3) / fm.height())
@@ -1102,7 +1151,7 @@ class ModernTabCanvas(QWidget):
             # Keep the chosen height. A narrow attack must still show the
             # final hole number, including on the right edge of a page.
             advance = painter.fontMetrics().horizontalAdvance(label) if shrink_label else widths[label]
-            condense = advance + 1 > text_width
+            condense = hole is None and advance + 1 > text_width
             if condense and advance:
                 stretch = max(1, int(100 * (text_width - 1) / advance))
                 painter.setFont(self._make_px_font(self.tab_font_family, size if shrink_label else font_px,
@@ -1116,6 +1165,29 @@ class ModernTabCanvas(QWidget):
 
             outside_color = QColor("#111418") if is_light_canvas else QColor("#FFFFFF")
             outside_color.setAlphaF(txt_alpha)
+
+            if hole is not None:
+                path = hole.fit(text_rect)
+                painter.save()
+                painter.setClipRect(tab.label_box, Qt.ClipOperation.IntersectClip)
+                if label_w > raw_w + 0.5:
+                    # The portion beyond a short note needs contrast against
+                    # the staff, while the portion on the tab keeps its color.
+                    painter.save()
+                    painter.setClipRect(tab.box, Qt.ClipOperation.IntersectClip)
+                    painter.fillPath(path, inside_color)
+                    painter.restore()
+                    painter.setClipRect(QRectF(x + raw_w, y, label_w - raw_w, box_h),
+                                        Qt.ClipOperation.IntersectClip)
+                    if is_hi:
+                        outline = QColor(self.theme["bg"])
+                        outline.setAlphaF(0.88 * track_opacity)
+                        painter.strokePath(path, QPen(outline, 2.0))
+                    painter.fillPath(path, outside_color)
+                else:
+                    painter.fillPath(path, inside_color)
+                painter.restore()
+                continue
 
             # Print the full label once. The two clipped screen passes would
             # duplicate text objects when selecting or extracting PDF text.
