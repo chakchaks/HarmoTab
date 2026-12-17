@@ -66,8 +66,10 @@ def _layout_tabs(items: list[_Tab], printing: bool) -> list[_Tab]:
         nearby = [other for other in nearby if other.box.right() > x or other.label_box.right() > x]
         for other in nearby:
             if other.box.top() == tab.box.top() and other.box.left() < x:
-                if other.box.right() < other.label_box.right() and other.label_box.right() > x:
-                    other.label_box.setRight(max(other.box.right(), x - 2))
+                if other.label_box.right() > x:
+                    # Leave the duration box untouched. Only the text has to
+                    # end before the next attack, even for overlapping notes.
+                    other.label_box.setRight(max(other.label_box.left() + 1, x - 1))
             elif layer(other) > layer(tab):
                 tab.avoid(other)
             else:
@@ -854,7 +856,7 @@ class ModernTabCanvas(QWidget):
             dur_w = (vis_end - vis_start) * px_per_ms
             raw_w = max(4.0, dur_w)
 
-            is_hi = (self.highlighted_track is None or ev.track_idx == self.highlighted_track)
+            is_hi = is_printing or self.highlighted_track is None or ev.track_idx == self.highlighted_track
             is_active = (
                 not is_printing
                 and is_hi
@@ -940,10 +942,21 @@ class ModernTabCanvas(QWidget):
                 size = int(tab_font.pixelSize() * (label_h - 3) / fm.height())
                 painter.setFont(self._make_px_font(self.tab_font_family, size, bold=True))
 
-            label_w = max(raw_w, tab.label_box.width())
+            label_w = tab.label_box.width()
+            if is_printing:
+                label_w = min(label_w, right_edge - x - 1)
             clip_rect = QRectF(x, y, label_w, box_h)
-            text_x = x + (3.0 if raw_w >= 10.0 else 1.5)
-            text_rect = QRectF(text_x, tab.label_box.top(), max(2.0, label_w - (text_x - x)), label_h)
+            inset = min(3.0 if raw_w >= 10.0 else 1.5, label_w * 0.12)
+            text_width = max(1.0, label_w - inset)
+            text_rect = QRectF(x + inset, tab.label_box.top(), text_width, label_h)
+            # Keep the chosen height. A narrow attack must still show the
+            # final hole number, including on the right edge of a page.
+            advance = painter.fontMetrics().horizontalAdvance(label) if shrink_label else fm.horizontalAdvance(label)
+            condense = advance + 1 > text_width
+            if condense and advance:
+                narrow = painter.font()
+                narrow.setStretch(max(1, int(100 * (text_width - 1) / advance)))
+                painter.setFont(narrow)
 
             is_light_canvas = is_printing or (self.theme["bg"].lightnessF() > 0.55)
             txt_alpha = (0.43 if not is_hi else (1.0 if (playable or is_active) else 0.78)) * track_opacity
@@ -984,7 +997,7 @@ class ModernTabCanvas(QWidget):
                 painter.setPen(QPen(inside_color))
                 painter.drawText(text_rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, label)
                 painter.restore()
-            if shrink_label:
+            if shrink_label or condense:
                 painter.setFont(tab_font)
 
         painter.fillRect(QRectF(origin_x, origin_y, self.left_margin - 8, target_rect.height()), bg_color)

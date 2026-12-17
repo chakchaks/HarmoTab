@@ -19,12 +19,14 @@ class TabPainter(QPainter):
         self.labels = []
         self.bends = []
         self.font_heights = {}
+        self.text_widths = {}
         self.clefs = {}
 
     def drawText(self, pos, alignment, text):
         if isinstance(pos, QRectF):
             self.labels.append((text, QRectF(pos)))
             self.font_heights[text, pos.x()] = self.fontMetrics().height()
+            self.text_widths[text, pos.x()] = self.fontMetrics().horizontalAdvance(text)
         elif text in ("𝄞", "𝄢"):
             self.clefs[text] = self.fontMetrics().tightBoundingRect(text).translated(pos, alignment)
         super().drawText(pos, alignment, text)
@@ -102,6 +104,21 @@ class CanvasTests(unittest.TestCase):
                 clear = label()
                 p.notes[1].start_ms = duration
                 self.assertEqual(label(), clear)
+
+    def test_adjacent_slide_labels_fit_before_the_next_attack(self):
+        c = self.canvas
+        c.tab_font_family = "DejaVu Sans Mono"
+        # The two Ab4 attacks in bar 32 are 375 ms apart.
+        c.project.notes = [NoteEvent(0, 0, 68, 90, 0, 225),
+                           NoteEvent(0, 0, 68, 90, 375, 550)]
+        for printing in (False, True):
+            for scale in (0.07, 0.14):
+                painter = self.render(printing, scale=scale)
+                rect = next(rect for label, rect in painter.labels
+                            if label == "+<3" and rect.x() < c.left_margin + 5)
+                width = painter.text_widths["+<3", rect.x()]
+                self.assertLessEqual(width, rect.width())
+                self.assertLess(rect.left() + width, c.left_margin + 375 * scale)
 
     def test_overlap_after_text_and_hidden_track_leave_label_centered(self):
         p = self.canvas.project
