@@ -1,6 +1,8 @@
 import os
 import sys
 import json
+import logging
+from string import Formatter
 from time import perf_counter
 from PyQt6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QSplitter,
@@ -127,6 +129,9 @@ BUILTIN_TRANSLATIONS = {
         "btn_reset_track_midi": "Відновити керування з MIDI",
         "track_sources": "Канал {ch} · Інструмент — {program} · Гучність — {volume}",
         "track_manual": "вручну",
+        "drums_channel": "Ударні (канал 10)",
+        "no_output": "Немає MIDI-виходу",
+        "builtin_sf2": "FluidSynth (вбудований SF2)",
         "track_route_hint": "Зміни діють на канали {channels}, зокрема на інших доріжках із цими каналами. Інструмент ударних зберігається.",
         "btn_close": "Закрити",
         "track_gear_tip": "Налаштування доріжки: інструмент, гучність (0–127) та прозорість",
@@ -242,6 +247,9 @@ BUILTIN_TRANSLATIONS = {
         "btn_reset_track_midi": "Restore MIDI controls",
         "track_sources": "Channel {ch} · Instrument — {program} · Volume — {volume}",
         "track_manual": "manual",
+        "drums_channel": "Drums (Channel 10)",
+        "no_output": "(No MIDI Output)",
+        "builtin_sf2": "FluidSynth (Built-in SF2)",
         "track_route_hint": "Changes affect channels {channels}, including other tracks sharing them. Drum instruments are preserved.",
         "btn_close": "Close",
         "track_gear_tip": "Track settings: instrument, MIDI volume (0–127), and opacity",
@@ -250,6 +258,22 @@ BUILTIN_TRANSLATIONS = {
         "lang_exported_msg": "Translation files saved to:\n{path}\n\nYou can edit them or add new languages (e.g. de.json, pl.json)."
     }
 }
+
+
+def _valid_translation(template: str, value: object) -> bool:
+    """A partial language pack may reorder the named fields used by the UI."""
+    if not isinstance(value, str) or not value.strip():
+        return False
+    if "{" not in template:
+        return True
+    expected = {name for _, name, _, _ in Formatter().parse(template) if name}
+    try:
+        fields = [(name, spec, conv) for _, name, spec, conv in Formatter().parse(value) if name is not None]
+    except ValueError:
+        return False
+    return {name for name, _, _ in fields} == expected and all(
+        not spec and conv is None for _, spec, conv in fields
+    )
 
 
 class MidiOutputComboBox(QComboBox):
@@ -316,7 +340,7 @@ class TrackSettingsDialog(QDialog):
         layout.addWidget(self.sources)
         self.inst_combo = QComboBox()
         if ch == 9:
-            self.inst_combo.addItem("Drums (Channel 10)", 0)
+            self.inst_combo.addItem(app_window.tr_text("drums_channel"), 0)
             self.inst_combo.setEnabled(False)
         else:
             for p_idx, p_name in enumerate(GM_INSTRUMENTS):
@@ -613,24 +637,30 @@ class HarmoTabApp(QMainWindow):
 
     def _load_external_translations(self):
         for lang_dir in self._get_lang_dirs():
-            if not os.path.isdir(lang_dir):
+            try:
+                files = sorted(os.listdir(lang_dir))
+            except FileNotFoundError:
                 continue
-            for fname in sorted(os.listdir(lang_dir)):
+            except OSError as exc:
+                logging.warning("Cannot list translations: %s", exc)
+                continue
+            for fname in files:
                 if not fname.lower().endswith(".json"):
                     continue
                 code = os.path.splitext(fname)[0].lower()
                 fpath = os.path.join(lang_dir, fname)
                 try:
-                    with open(fpath, "r", encoding="utf-8") as f:
+                    with open(fpath, "r", encoding="utf-8-sig") as f:
                         data = json.load(f)
-                    if isinstance(data, dict):
-                        base = dict(self.translations.get(code, BUILTIN_TRANSLATIONS["en"]))
-                        base.update({k: str(v) for k, v in data.items()})
-                        if "_lang_name" not in data:
-                            base["_lang_name"] = code.upper()
-                        self.translations[code] = base
-                except Exception:
-                    pass
+                except (OSError, ValueError, RecursionError) as exc:
+                    logging.warning("Cannot read translation %s: %s", fpath, exc)
+                    continue
+                if not isinstance(data, dict):
+                    continue
+                base = self.translations.setdefault(code, dict(BUILTIN_TRANSLATIONS["en"], _lang_name=code.upper()))
+                for key, value in data.items():
+                    if key in base and _valid_translation(BUILTIN_TRANSLATIONS["en"][key], value):
+                        base[key] = value
 
     def export_translation_templates(self):
         lang_dir = os.path.join(self._get_app_dir(), "lang")
@@ -689,17 +719,17 @@ class HarmoTabApp(QMainWindow):
             return
         self.file_menu.clear()
 
-        self.act_open = QAction(self.tr_text("act_open"), self)
+        self.act_open = QAction(self.tr_text("act_open"), self.file_menu)
         self.act_open.setShortcut(QKeySequence("Ctrl+O"))
         self.act_open.triggered.connect(self.open_file)
         self.file_menu.addAction(self.act_open)
 
-        self.act_export_pdf = QAction(self.tr_text("act_export_pdf"), self)
+        self.act_export_pdf = QAction(self.tr_text("act_export_pdf"), self.file_menu)
         self.act_export_pdf.setShortcut(QKeySequence("Ctrl+E"))
         self.act_export_pdf.triggered.connect(self.export_pdf_file)
         self.file_menu.addAction(self.act_export_pdf)
 
-        self.act_print = QAction(self.tr_text("act_print"), self)
+        self.act_print = QAction(self.tr_text("act_print"), self.file_menu)
         self.act_print.setShortcut(QKeySequence("Ctrl+P"))
         self.act_print.triggered.connect(self.print_tabs)
         self.file_menu.addAction(self.act_print)
@@ -710,23 +740,23 @@ class HarmoTabApp(QMainWindow):
         if valid_recent:
             for idx, path in enumerate(valid_recent, start=1):
                 fname = os.path.basename(path)
-                act = QAction(f"{idx}. {fname}", self)
+                act = QAction(f"{idx}. {fname}", self.file_menu)
                 act.setToolTip(path)
                 act.triggered.connect(lambda checked, p=path: self._open_recent_file(p))
                 self.file_menu.addAction(act)
 
             self.file_menu.addSeparator()
-            act_clear = QAction(self.tr_text("act_clear_recent"), self)
+            act_clear = QAction(self.tr_text("act_clear_recent"), self.file_menu)
             act_clear.triggered.connect(self._clear_recent_files)
             self.file_menu.addAction(act_clear)
         else:
-            act_none = QAction(self.tr_text("act_recent_empty"), self)
+            act_none = QAction(self.tr_text("act_recent_empty"), self.file_menu)
             act_none.setEnabled(False)
             self.file_menu.addAction(act_none)
 
         self.file_menu.addSeparator()
 
-        self.act_exit = QAction(self.tr_text("act_exit"), self)
+        self.act_exit = QAction(self.tr_text("act_exit"), self.file_menu)
         self.act_exit.setShortcut(QKeySequence("Ctrl+Q"))
         self.act_exit.triggered.connect(self.close)
         self.file_menu.addAction(self.act_exit)
@@ -868,19 +898,18 @@ class HarmoTabApp(QMainWindow):
 
     def _rebuild_language_menu(self):
         self.lang_menu.clear()
-        group = QActionGroup(self)
-        group.setExclusive(True)
         for code, mapping in self.translations.items():
             name = mapping.get("_lang_name", code.upper())
-            act = QAction(name, self)
+            act = QAction(name, self.lang_menu)
+            act.setData(code)
             act.setCheckable(True)
             act.setChecked(code == self.current_lang)
             act.triggered.connect(lambda checked, c=code: self.apply_language(c))
-            group.addAction(act)
+            self.lang_group.addAction(act)
             self.lang_menu.addAction(act)
 
         self.lang_menu.addSeparator()
-        self.act_export_lang = QAction(self.tr_text("act_export_lang"), self)
+        self.act_export_lang = QAction(self.tr_text("act_export_lang"), self.lang_menu)
         self.act_export_lang.triggered.connect(self.export_translation_templates)
         self.lang_menu.addAction(self.act_export_lang)
 
@@ -1288,6 +1317,7 @@ class HarmoTabApp(QMainWindow):
 
         tools_menu.addSeparator()
         self.lang_menu = tools_menu.addMenu("")
+        self.lang_group = QActionGroup(self.lang_menu)
         self._rebuild_language_menu()
 
         self.btn_tools.setMenu(tools_menu)
@@ -1465,6 +1495,7 @@ class HarmoTabApp(QMainWindow):
         self.key_combo.setToolTip(self.tr_text("key_tip"))
         self.lbl_midi_out.setText(self.tr_text("lbl_midi_out"))
         self.midi_out_combo.setToolTip(self.tr_text("midi_out_tip"))
+        self._translate_output_labels()
 
         self.btn_tools.setText(self.tr_text("btn_tools"))
         self.transpose_menu.setTitle(self.tr_text("menu_transpose"))
@@ -1485,7 +1516,9 @@ class HarmoTabApp(QMainWindow):
         self.btn_undo_tr.setToolTip(self.tr_text("act_undo_transpose"))
         self.act_tr_reset.setText(self.tr_text("act_tr_reset"))
         self.act_clear_loop.setText(self.tr_text("act_clear_loop"))
-        self._rebuild_language_menu()
+        self.act_export_lang.setText(self.tr_text("act_export_lang"))
+        for action in self.lang_group.actions():
+            action.setChecked(action.data() == lang_code)
 
         self.btn_toggle_tracks.setText(self.tr_text("btn_tracks"))
         self.btn_toggle_tracks.setToolTip(self.tr_text("btn_tracks_tip"))
@@ -1516,6 +1549,9 @@ class HarmoTabApp(QMainWindow):
         self.btn_play_none.setText(self.tr_text("btn_play_none"))
         self.track_table.setHorizontalHeaderLabels(["👁", "🔊", "🎨", self.tr_text("col_track"), "⚙"])
         self.track_table.setToolTip(self.tr_text("track_hint"))
+        for row in range(self.track_table.rowCount()):
+            self.track_table.item(row, 2).setToolTip(self.tr_text("dlg_color_track"))
+            self.track_table.cellWidget(row, 4).setToolTip(self.tr_text("track_gear_tip"))
 
         self.canvas.bar_label_prefix = self.tr_text("bar_prefix")
         self.canvas.empty_hint_text = self.tr_text("empty_hint")
@@ -2047,6 +2083,12 @@ class HarmoTabApp(QMainWindow):
         self.canvas.invalidate_cache()
         self.canvas.setFocus()
 
+    def _translate_output_labels(self):
+        for device, key in (("none", "no_output"), ("fluidsynth", "builtin_sf2")):
+            index = self.midi_out_combo.findData(device)
+            if index >= 0:
+                self.midi_out_combo.setItemText(index, self.tr_text(key))
+
     def _populate_midi_out_combo(self):
         self.midi_out_combo.blockSignals(True)
         self.midi_out_combo.clear()
@@ -2056,6 +2098,7 @@ class HarmoTabApp(QMainWindow):
             self.midi_out_combo.addItem(label, dev_id)
             if dev_id == self.engine.output_id:
                 selected_idx = idx
+        self._translate_output_labels()
         self.midi_out_combo.setCurrentIndex(selected_idx)
         self.midi_out_combo.blockSignals(False)
 

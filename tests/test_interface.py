@@ -88,3 +88,35 @@ slide=#112233
         self.assertTrue(w.btn_count_in.isChecked() and w.btn_loop.isChecked())
         self.assertTrue(w.track_box.isHidden())
         self.assertFalse(w._count_in_timer.isActive() or w.engine.is_playing())
+
+    def test_language_switch_updates_loaded_rows_without_accumulating_actions(self):
+        from main import QAction, BUILTIN_TRANSLATIONS
+
+        self.assertEqual(BUILTIN_TRANSLATIONS["uk"].keys(), BUILTIN_TRANSLATIONS["en"].keys())
+        w = self.window()
+        w.load_midi_path(str(Path(__file__).parent / "fixtures" / "S1-Clock.mid"))
+        w.midi_out_combo.addItem("", "none")
+        actions = len(w.findChildren(QAction))
+        for code in ("en", "uk") * 4:
+            next(a for a in w.lang_group.actions() if a.data() == code).trigger()
+            self.assertEqual(w.current_lang, code)
+            self.assertEqual(len(w.findChildren(QAction)), actions)
+            self.assertEqual(w.track_table.item(0, 2).toolTip(), w.tr_text("dlg_color_track"))
+            self.assertEqual(w.track_table.cellWidget(0, 4).toolTip(), w.tr_text("track_gear_tip"))
+            self.assertEqual(w.midi_out_combo.itemText(1), w.tr_text("no_output"))
+            self.assertEqual(w.canvas.bar_label_prefix, w.tr_text("bar_prefix"))
+            self.assertEqual(w.act_open.text(), w.tr_text("act_open"))
+
+    def test_external_pack_rejects_broken_fields_individually(self):
+        import json
+        from main import BUILTIN_TRANSLATIONS
+
+        (self.root / "uk.json").write_text(json.dumps({
+            "btn_file": "Меню", "lbl_speed": "{wrong}", "lbl_meta": "{num",
+            "track_sources": None, "act_print": " ", "pdf_progress": "{total} / {cur}"
+        }), encoding="utf-8-sig")
+        w = self.window()
+        self.assertEqual(w.btn_file.text(), "Меню")
+        for key in ("lbl_speed", "lbl_meta", "track_sources", "act_print", "_lang_name"):
+            self.assertEqual(w.tr_text(key), BUILTIN_TRANSLATIONS["uk"][key])
+        self.assertEqual(w.tr_text("pdf_progress").format(cur=1, total=2), "2 / 1")
