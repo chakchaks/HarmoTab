@@ -17,6 +17,7 @@ if TYPE_CHECKING:
 
 
 _BEND_STEPS_PER_SEMITONE = 0.58
+_LABEL_ALIGN = Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft
 
 
 def _print_end(note: "NoteEvent") -> float:
@@ -295,7 +296,8 @@ class ModernTabCanvas(QWidget):
         }
         self._tab_cache: dict[tuple[int, str, str, str, bool], dict] = {}
         self._staff_cache: dict[tuple[int, bool], tuple[int, str]] = {}
-        self._font_cache: dict[tuple[str, int, bool], QFont] = {}
+        self._font_cache: dict[tuple[str, int, bool, int], QFont] = {}
+        self._label_widths: dict[tuple[str, int], dict[str, int]] = {}
         self._notes_ref = None
         self._latest_ends = array("d")
 
@@ -303,6 +305,7 @@ class ModernTabCanvas(QWidget):
         self._tab_cache.clear()
         self._staff_cache.clear()
         self._font_cache.clear()
+        self._label_widths.clear()
         self._notes_ref = None
         self.update()
 
@@ -497,9 +500,9 @@ class ModernTabCanvas(QWidget):
                 self.loop_changed.emit()
                 self.update()
 
-    def _make_px_font(self, family: str, px_size: int, bold: bool = False) -> QFont:
+    def _make_px_font(self, family: str, px_size: int, bold: bool = False, stretch: int = 100) -> QFont:
         px_size = max(7, int(px_size))
-        key = (family, px_size, bold)
+        key = (family, px_size, bold, stretch)
         if key in self._font_cache:
             return self._font_cache[key]
         f = QFont(family)
@@ -512,6 +515,8 @@ class ModernTabCanvas(QWidget):
         f.setPixelSize(px_size)
         if bold:
             f.setBold(True)
+        if stretch != 100:
+            f.setStretch(stretch)
         self._font_cache[key] = f
         return f
 
@@ -812,6 +817,7 @@ class ModernTabCanvas(QWidget):
         tab_font = self._make_px_font(self.tab_font_family, font_px, bold=True)
         acc_font = self._make_px_font("Sans", max(10, int(font_px * 0.78)), bold=True)
         fm = QFontMetrics(tab_font)
+        widths = self._label_widths.setdefault((self.tab_font_family, font_px), {})
         box_h = max(row_height * self.tab_height_scale, fm.height() + 3)
 
         cur_ms = override_playhead_ms if override_playhead_ms is not None else self.playhead_ms
@@ -864,7 +870,9 @@ class ModernTabCanvas(QWidget):
                 if semi_delta != 0:
                     action = "draw_bend" if semi_delta < 0 else "blow_bend"
 
-            min_label_w = fm.horizontalAdvance(label) + 6
+            if label not in widths:
+                widths[label] = fm.horizontalAdvance(label)
+            min_label_w = widths[label] + 6
             dur_w = (vis_end - vis_start) * px_per_ms
             raw_w = max(4.0, dur_w)
 
@@ -963,12 +971,12 @@ class ModernTabCanvas(QWidget):
             text_rect = QRectF(x + inset, tab.label_box.top(), text_width, label_h)
             # Keep the chosen height. A narrow attack must still show the
             # final hole number, including on the right edge of a page.
-            advance = painter.fontMetrics().horizontalAdvance(label) if shrink_label else fm.horizontalAdvance(label)
+            advance = painter.fontMetrics().horizontalAdvance(label) if shrink_label else widths[label]
             condense = advance + 1 > text_width
             if condense and advance:
-                narrow = painter.font()
-                narrow.setStretch(max(1, int(100 * (text_width - 1) / advance)))
-                painter.setFont(narrow)
+                stretch = max(1, int(100 * (text_width - 1) / advance))
+                painter.setFont(self._make_px_font(self.tab_font_family, size if shrink_label else font_px,
+                                                   bold=True, stretch=stretch))
 
             is_light_canvas = is_printing or (self.theme["bg"].lightnessF() > 0.55)
             txt_alpha = (0.43 if not is_hi else (1.0 if (playable or is_active) else 0.78)) * track_opacity
@@ -985,7 +993,7 @@ class ModernTabCanvas(QWidget):
                 painter.save()
                 painter.setClipRect(QRectF(x, y, raw_w, box_h), Qt.ClipOperation.IntersectClip)
                 painter.setPen(QPen(inside_color))
-                painter.drawText(text_rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, label)
+                painter.drawText(text_rect, _LABEL_ALIGN, label)
                 painter.restore()
 
                 painter.save()
@@ -995,9 +1003,9 @@ class ModernTabCanvas(QWidget):
                     sh_c.setAlpha(int(225 * track_opacity))
                     painter.setPen(QPen(sh_c))
                     for dx, dy in ((1, 1), (-1, 0), (1, 0), (0, 1), (0, -1)):
-                        painter.drawText(text_rect.translated(dx, dy), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, label)
+                        painter.drawText(text_rect.translated(dx, dy), _LABEL_ALIGN, label)
                 painter.setPen(QPen(outside_color))
-                painter.drawText(text_rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, label)
+                painter.drawText(text_rect, _LABEL_ALIGN, label)
                 painter.restore()
             else:
                 painter.save()
@@ -1007,9 +1015,9 @@ class ModernTabCanvas(QWidget):
                     sh_c.setAlpha(int(215 * track_opacity))
                     painter.setPen(QPen(sh_c))
                     for dx, dy in ((1, 1), (-1, 0), (1, 0), (0, 1), (0, -1)):
-                        painter.drawText(text_rect.translated(dx, dy), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, label)
+                        painter.drawText(text_rect.translated(dx, dy), _LABEL_ALIGN, label)
                 painter.setPen(QPen(inside_color))
-                painter.drawText(text_rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, label)
+                painter.drawText(text_rect, _LABEL_ALIGN, label)
                 painter.restore()
             if shrink_label or condense:
                 painter.setFont(tab_font)
