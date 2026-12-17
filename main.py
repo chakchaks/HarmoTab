@@ -602,6 +602,35 @@ class AppearanceSettingsDialog(QDialog):
         self.app_win.audio_latency_ms = int(val)
 
 
+def _configure_page(device):
+    device.setPageSize(QPageSize(QPageSize.PageSizeId.A4))
+    device.setPageOrientation(QPageLayout.Orientation.Landscape)
+    device.setPageMargins(QMarginsF(10, 10, 10, 10), QPageLayout.Unit.Millimeter)
+
+
+def _write_pdf(path, render, printer=None):
+    """Commit only a complete PDF. Return file errors, leaving render errors to the UI."""
+    target = QSaveFile(path)
+    if not target.open(QIODevice.OpenModeFlag.WriteOnly):
+        return target.errorString()
+    writer = QPdfWriter(target)
+    writer.setResolution(96)
+    if printer is None:
+        _configure_page(writer)
+    else:
+        writer.setPageLayout(printer.pageLayout())
+        writer.setPageRanges(printer.pageRanges())
+    try:
+        ok = render(writer)
+    finally:
+        del writer  # Finalize before committing the temporary file.
+    if not ok:
+        target.cancelWriting()
+    elif not target.commit():
+        return target.errorString()
+    return None
+
+
 class HarmoTabApp(QMainWindow):
     MAX_RECENT_FILES = 10
 
@@ -2295,7 +2324,7 @@ class HarmoTabApp(QMainWindow):
             prog.setMaximum(total)
             prog.setValue(cur - 1)
             prog.setLabelText(self.tr_text("pdf_progress").format(cur=cur, total=total))
-            return True
+            return not prog.wasCanceled()
 
         try:
             ok = self.canvas.export_multipage_pdf(device, progress_callback=on_page)
@@ -2333,34 +2362,29 @@ class HarmoTabApp(QMainWindow):
                     )
                     if answer != QMessageBox.StandardButton.Yes:
                         return
-            target = QSaveFile(path)
-            if not target.open(QIODevice.OpenModeFlag.WriteOnly):
-                QMessageBox.warning(self, self.tr_text("pdf_failed"), target.errorString())
-                return
-            writer = QPdfWriter(target)
-            writer.setPageOrientation(QPageLayout.Orientation.Landscape)
-            writer.setPageSize(QPageSize(QPageSize.PageSizeId.A4))
-            writer.setPageMargins(QMarginsF(10, 10, 10, 10), QPageLayout.Unit.Millimeter)
-            writer.setResolution(96)
-            ok = self._run_paged_export(writer, self.tr_text("dlg_pdf_title"))
-            del writer  # Finalize the PDF before committing the temporary file.
-            if not ok:
-                target.cancelWriting()
-            elif not target.commit():
-                QMessageBox.warning(self, self.tr_text("pdf_failed"), target.errorString())
+            error = _write_pdf(path, lambda writer: self._run_paged_export(writer, self.tr_text("dlg_pdf_title")))
+            if error:
+                QMessageBox.warning(self, self.tr_text("pdf_failed"), error)
         self.canvas.setFocus()
 
     def print_tabs(self):
-        if not any(note.track_idx in self.project.visible_tracks for note in self.project.notes):
+        count = self.canvas.print_page_count()
+        if not count:
             QMessageBox.information(self, self.tr_text("act_print"), self.tr_text("print_empty"))
             return
         printer = QPrinter(QPrinter.PrinterMode.ScreenResolution)
-        printer.setPageOrientation(QPageLayout.Orientation.Landscape)
-        printer.setPageSize(QPageSize(QPageSize.PageSizeId.A4))
-        printer.setPageMargins(QMarginsF(10, 10, 10, 10), QPageLayout.Unit.Millimeter)
+        _configure_page(printer)
         dialog = QPrintDialog(printer, self)
+        dialog.setMinMax(1, count)
+        dialog.setOption(QPrintDialog.PrintDialogOption.PrintPageRange, True)
         if dialog.exec() == QPrintDialog.DialogCode.Accepted:
-            self._run_paged_export(printer, self.tr_text("act_print"))
+            title = self.tr_text("act_print")
+            if printer.outputFormat() == QPrinter.OutputFormat.PdfFormat and printer.outputFileName():
+                error = _write_pdf(printer.outputFileName(), lambda writer: self._run_paged_export(writer, title), printer)
+                if error:
+                    QMessageBox.warning(self, self.tr_text("pdf_failed"), error)
+            else:
+                self._run_paged_export(printer, title)
         dialog.deleteLater()
         self.canvas.setFocus()
 

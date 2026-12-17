@@ -233,6 +233,36 @@ slide=#112233
             warning.assert_called_once()
         self.assertEqual(pdf.read_bytes(), b"original")
 
+    def test_print_to_file_cancel_preserves_original_and_passes_page_range(self):
+        from PyQt6.QtPrintSupport import QPrintDialog, QPrinter
+        from PyQt6.QtGui import QPdfWriter
+
+        w = self.window()
+        w.load_midi_path(str(Path(__file__).parent / "fixtures" / "S1-Clock.mid"))
+        pdf = self.root / "print.pdf"
+        pdf.write_bytes(b"previous")
+        accepted = QPrintDialog.DialogCode.Accepted
+
+        def cancel(device, title):
+            self.assertIsInstance(device, QPdfWriter)
+            self.assertEqual(device.pageRanges().toString(), "1")
+            return w.canvas.export_multipage_pdf(device, lambda *_: False)
+
+        with patch("main.QPrintDialog") as dialog, patch.object(w, "_run_paged_export", side_effect=cancel) as run:
+            def accept():
+                printer = dialog.call_args.args[0]
+                printer.setOutputFormat(QPrinter.OutputFormat.PdfFormat)
+                printer.setOutputFileName(str(pdf))
+                printer.setFromTo(1, 1)
+                printer.setPrintRange(QPrinter.PrintRange.PageRange)
+                return accepted
+
+            dialog.DialogCode.Accepted = accepted
+            dialog.return_value.exec.side_effect = accept
+            w.print_tabs()
+            run.assert_called_once()
+        self.assertEqual(pdf.read_bytes(), b"previous")
+
     def test_fullscreen_and_tracks_shortcuts_survive_toolbar_overflow(self):
         from PyQt6.QtTest import QTest
         from main import Qt

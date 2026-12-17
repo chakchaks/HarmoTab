@@ -184,3 +184,35 @@ class PdfTests(unittest.TestCase):
         high.bend_points = [PitchBendPoint(100, 12, 8191)]
         canvas.project.notes = [low, high]
         self.assertEqual(canvas._print_bounds([low, high]), (-2, 72))
+
+    def test_printer_range_starts_with_requested_page_and_no_blank_sheet(self):
+        from PyQt6.QtPrintSupport import QPrinter
+
+        canvas = self.window.canvas
+        self.assertEqual(canvas.print_page_count(), 2)
+        printer = QPrinter()
+        printer.setOutputFormat(QPrinter.OutputFormat.PdfFormat)
+        printer.setOutputFileName(str(self.path))
+        printer.setFromTo(2, 2)
+        printer.setPrintRange(QPrinter.PrintRange.PageRange)
+        progress = []
+        with patch.object(canvas, "render_viewport_slice", wraps=canvas.render_viewport_slice) as render, \
+             patch.object(printer, "newPage", wraps=printer.newPage) as new_page:
+            self.assertTrue(canvas.export_multipage_pdf(printer, lambda i, n: not progress.append((i, n))))
+            new_page.assert_not_called()
+            self.assertEqual(render.call_args.kwargs["start_ms"], 8000)
+            self.assertEqual(progress, [(1, 1)])
+        self.assertFalse(printer.paintingActive())
+
+    def test_failed_page_break_closes_painter_without_committing(self):
+        canvas = self.window.canvas
+        def fail(writer, title):
+            with patch.object(writer, "newPage", return_value=False):
+                result = canvas.export_multipage_pdf(writer)
+            self.assertFalse(writer.paintingActive())
+            return result
+
+        self.window._run_paged_export.side_effect = fail
+        with patch("main.QFileDialog.getSaveFileName", return_value=(str(self.path), "")):
+            HarmoTabApp.export_pdf_file(self.window)
+        self.assertEqual(self.path.read_bytes(), b"previous document")

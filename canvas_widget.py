@@ -6,8 +6,8 @@ from operator import attrgetter
 from typing import TYPE_CHECKING
 
 from PyQt6.QtWidgets import QWidget
-from PyQt6.QtGui import QPainter, QColor, QPen, QFont, QBrush, QFontMetrics, QPageLayout, QPageSize, QPainterPath
-from PyQt6.QtCore import Qt, QRectF, pyqtSignal, QMarginsF, QCoreApplication
+from PyQt6.QtGui import QPainter, QColor, QPen, QFont, QBrush, QFontMetrics, QPainterPath
+from PyQt6.QtCore import Qt, QRectF, pyqtSignal, QCoreApplication
 from PyQt6.QtPrintSupport import QPrinter
 from harmonica_models import HarmonicaMapper
 from midi_timing import RepeatRange
@@ -237,6 +237,7 @@ class ModernTabCanvas(QWidget):
     viewport_changed = pyqtSignal()
     loop_changed = pyqtSignal()
 
+    BARS_PER_PAGE = 4
     MIN_DIATONIC = 14  # C2
     # Chromatic Solo in B reaches MIDI 109 (Db8). Leave one row for the accidental.
     MAX_DIATONIC = 58  # E8
@@ -1058,28 +1059,53 @@ class ModernTabCanvas(QWidget):
         mid = (bottom + top) // 2
         return min(bottom, mid - 6), max(top, mid + 6)
 
+    def _print_content(self):
+        notes = [n for n in self.project.notes if n.track_idx in self.project.visible_tracks]
+        if not notes:
+            return [], []
+        last_end = max(map(_print_end, notes))
+        last_attack = notes[-1].start_ms
+        bars = [m for m in self.project.measures if m.ms <= last_attack or m.ms < last_end - 1e-6]
+        return notes, bars
+
+    def print_page_count(self):
+        _, bars = self._print_content()
+        return math.ceil(len(bars) / self.BARS_PER_PAGE)
+
     def export_multipage_pdf(self, device, progress_callback=None) -> bool:
+        notes, bars = self._print_content()
+        if not bars:
+            return False
+        count = math.ceil(len(bars) / self.BARS_PER_PAGE)
+        ranges = device.pageRanges()
+        pages = [i for i in range(count) if ranges.isEmpty() or ranges.contains(i + 1)]
+        if not pages:
+            return False
+
         painter = QPainter()
         if not painter.begin(device):
             return False
+        ok = False
+        try:
+            ok = self._draw_pages(painter, device, progress_callback, notes, bars, pages)
+        finally:
+            if isinstance(device, QPrinter) and not ok:
+                device.abort()
+            ended = painter.end()
+        return ok and ended
+
+    def _draw_pages(self, painter, device, progress_callback, visible_notes, active_measures, pages):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-
-        virtual_w = 1600
-        virtual_h = 1050
+        virtual_w, virtual_h = 1600, 1050
+        # Preserve proportions even if the driver changes paper or orientation.
+        area = painter.viewport()
+        ratio = min(area.width() / virtual_w, area.height() / virtual_h)
+        width, height = round(virtual_w * ratio), round(virtual_h * ratio)
+        painter.setViewport(area.x() + (area.width() - width) // 2,
+                            area.y() + (area.height() - height) // 2, width, height)
         painter.setWindow(0, 0, virtual_w, virtual_h)
-
-        visible_notes = [n for n in self.project.notes if n.track_idx in self.project.visible_tracks]
-        if not visible_notes or not self.project.measures:
-            painter.end()
-            return True
-
         min_d, max_d = self._print_bounds(visible_notes)
-        last_note_ms = max(map(_print_end, visible_notes))
-        last_attack = visible_notes[-1].start_ms
-        active_measures = [m for m in self.project.measures
-                           if m.ms <= last_attack or m.ms < last_note_ms - 1e-6]
-
-        bars_per_page = 4
+        bars_per_page = self.BARS_PER_PAGE
         total_bars = len(active_measures)
         num_pages = math.ceil(total_bars / bars_per_page)
 
@@ -1094,14 +1120,11 @@ class ModernTabCanvas(QWidget):
         header_rect = QRectF(0, header_y, virtual_w, 34)
         content_rect = QRectF(0, header_y + content_top, virtual_w, staff_h)
 
-        for page_idx in range(num_pages):
-            if progress_callback is not None:
-                if not progress_callback(page_idx + 1, num_pages):
-                    painter.end()
-                    return False
+        for printed, page_idx in enumerate(pages):
             QCoreApplication.processEvents()
-            if page_idx > 0 and not device.newPage():
-                painter.end()
+            if progress_callback is not None and not progress_callback(printed + 1, len(pages)):
+                return False
+            if printed and not device.newPage():
                 return False
 
             start_bar_i = page_idx * bars_per_page
@@ -1144,4 +1167,4 @@ class ModernTabCanvas(QWidget):
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawRect(content_rect)
 
-        return painter.end()
+        return True
