@@ -5,6 +5,24 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 
 
+@dataclass(frozen=True)
+class RepeatRange:
+    """A half-open interval in song milliseconds."""
+
+    start_ms: float
+    end_ms: float
+
+    def __post_init__(self):
+        if not 0 <= self.start_ms < self.end_ms:
+            raise ValueError("Invalid repeat interval")
+
+    def contains(self, ms: float) -> bool:
+        return self.start_ms <= ms < self.end_ms
+
+    def wrap(self, ms: float) -> float:
+        return self.start_ms + (ms - self.start_ms) % (self.end_ms - self.start_ms)
+
+
 class TempoMap:
     """Piecewise constant microseconds per quarter note, in file event order."""
 

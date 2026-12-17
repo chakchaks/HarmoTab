@@ -6,6 +6,7 @@ from unittest.mock import Mock, patch
 import mido
 
 from midi_engine import MidiProject, ReliableAudioEngine
+from midi_timing import RepeatRange
 
 
 def parse(*messages):
@@ -109,6 +110,54 @@ class PlaybackTests(unittest.TestCase):
             e.set_speed(1.5)
         self.drive(e, 2, 250)
         self.assertEqual(self.notes(), [(2, "note_on", 62), (250, "note_off", 62)])
+
+    def test_worker_repeats_without_ui_ticks_and_excludes_end_events(self):
+        e = self.make_engine(parse(
+            mido.Message("program_change", program=8), on(60, time=500),
+            mido.Message("program_change", program=19, time=250),
+            off(60, time=250), on(62), off(62, time=500)))
+        e.set_repeat(RepeatRange(500, 1000))
+        e.metronome_enabled = True
+        with patch("midi_engine.time.perf_counter", return_value=0) as clock:
+            e.play()
+            # Exact boundary, a late poll, then two entire passes missed.
+            ticks = iter([250, 500, 501, 1013, 2130])
+            def advance(_):
+                self.now = next(ticks, None)
+                if self.now is None:
+                    e._stop_flag = True
+                else:
+                    clock.return_value = self.now / 1000
+
+            with patch("midi_engine.time.sleep", advance):
+                e._loop()
+            self.assertAlmostEqual(e.get_current_ms(), 630)
+        self.assertEqual([(t, n) for t, kind, n in self.notes() if kind == "note_on"],
+                         [(t, n) for t in (0, 500, 1013, 2130) for n in (60, 77)])
+        self.assertEqual([m.program for _, m in self.messages if m.type == "program_change"],
+                         [8, 19, 8, 8, 8])
+
+    def test_wrap_before_pause_and_slow_reset_keep_fractional_progress(self):
+        e = self.make_engine(parse(on(), off(time=1000)))
+        e.set_repeat(RepeatRange(0, 1000))
+        with patch("midi_engine.time.perf_counter", return_value=0) as clock:
+            e.play()
+            e._advance_locked(0)
+            clock.return_value = 1.125
+            e.pause()  # The worker has not reached the boundary yet.
+            self.assertEqual(e.get_current_ms(), 125)
+            self.assertFalse(e._paused_notes)
+            clock.return_value = 4
+            e.play()
+            e.set_speed(1.5)
+            clock.return_value = 4.625
+            self.assertEqual(e.get_current_ms(), 62.5)
+            with patch.object(e, "_apply_all_tracks_locked",
+                              side_effect=lambda: setattr(clock, "return_value", 4.75)):
+                e._advance_locked(e._transport_position_locked())
+            e.set_repeat(None)
+            self.assertEqual(e.get_current_ms(), 250)
+            self.assertEqual([n for _, kind, n in self.notes() if kind == "note_on"], [60, 60])
 
     def test_slow_output_switch_preserves_clock_and_only_held_melody(self):
         e = self.make_engine(parse(on(60), on(38, channel=9),

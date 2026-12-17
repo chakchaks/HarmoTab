@@ -12,7 +12,7 @@ from typing import Literal
 import mido
 
 import music_keys
-from midi_timing import MeasureEvent, TempoMap, build_measures
+from midi_timing import MeasureEvent, RepeatRange, TempoMap, build_measures
 
 if sys.platform == "win32":
     base_dir = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
@@ -664,6 +664,7 @@ class ReliableAudioEngine:
         self._next_note: int | None = None
         self._next_control = project.control_position(0)
         self._seek_ms = 0.0
+        self._repeat: RepeatRange | None = None
         self._last_advance_ms: float | None = None
         self._paused_notes: list[NoteEvent] = []
         self._click_timer: threading.Timer | None = None
@@ -1012,12 +1013,40 @@ class ReliableAudioEngine:
         with self._lock:
             return self._playing
 
+    def _clock_ms_locked(self) -> float:
+        if not self._playing:
+            return self._base_ms
+        elapsed = (time.perf_counter() - self._start_perf) * 1000.0 * self.speed
+        return self._base_ms + elapsed
+
     def get_current_ms(self) -> float:
         with self._lock:
-            if not self._playing:
-                return self._base_ms
-            elapsed = (time.perf_counter() - self._start_perf) * 1000.0 * self.speed
-            return self._base_ms + elapsed
+            ms = self._clock_ms_locked()
+            if self._playing and self._repeat and ms >= self._repeat.end_ms:
+                return self._repeat.wrap(ms)
+            return ms
+
+    def _transport_position_locked(self) -> float:
+        """Commit pending wraps before dispatch, pause or a transport change."""
+        if not self._repeat or not self._playing:
+            return self.get_current_ms()
+        ms = self._clock_ms_locked()
+        if ms < self._repeat.end_ms:
+            return ms
+        position = self._repeat.wrap(ms)
+        # Keep the clock running through MIDI cleanup, even after a late poll.
+        self._base_ms -= ms - position
+        self._reset_events_locked(self._repeat.start_ms)
+        return position
+
+    def set_repeat(self, repeat: RepeatRange | None):
+        with self._lock:
+            if repeat == self._repeat:
+                return
+            ms = self._transport_position_locked()
+            self._repeat = repeat
+            if self._playing and repeat and not repeat.contains(ms):
+                self.seek(repeat.start_ms)
 
     def set_speed(self, new_speed: float):
         with self._lock:
@@ -1027,26 +1056,36 @@ class ReliableAudioEngine:
                 self._start_perf = now
             self.speed = max(0.25, min(2.0, new_speed))
 
-    def seek(self, ms: float):
+    def _reset_events_locked(self, ms: float):
+        self._all_notes_off()
+        self._paused_notes.clear()
+        self._next_note = None
+        self._seek_ms = ms
+        self._next_control = self.project.control_position(ms)
+        for ch in self.project.channel_programs:
+            self._restore_channel_locked(ch)
+        if self._playing:
+            self._apply_all_tracks_locked()
+        if self._notes_ref is not self.project.notes:
+            self._notes_ref = None
+            self._note_starts.clear()
+
+    def seek(self, ms: float) -> float:
         with self._lock:
-            self._all_notes_off()
-            self._paused_notes.clear()
-            self._next_note = None
-            self._seek_ms = self._base_ms = max(0.0, ms)
-            self._next_control = self.project.control_position(self._seek_ms)
-            for ch in self.project.channel_programs:
-                self._restore_channel_locked(ch)
-            if self._playing:
-                self._apply_all_tracks_locked()
+            ms = max(0.0, ms)
+            if self._playing and self._repeat and not self._repeat.contains(ms):
+                ms = self._repeat.start_ms
+            self._reset_events_locked(ms)
+            self._base_ms = ms
             self._start_perf = time.perf_counter()
-            if self._notes_ref is not self.project.notes:
-                self._notes_ref = None
-                self._note_starts.clear()
+            return ms
 
     def play(self):
         with self._lock:
             if self._playing or self._stop_flag:
                 return
+            if self._repeat and not self._repeat.contains(self._base_ms):
+                self.seek(self._repeat.start_ms)
             if self._click_timer is not None:
                 self._all_notes_off()
             self._apply_all_tracks_locked()
@@ -1056,7 +1095,7 @@ class ReliableAudioEngine:
 
     def _capture_held_notes_locked(self):
         """Keep the event cursor and melodic tails across a pause or output change."""
-        self._base_ms = self.get_current_ms()
+        self._base_ms = self._transport_position_locked()
         self._paused_notes.extend(
             ev for voice in self._voices.values() for ev in voice.owners.values()
             if ev.channel != 9 and ev.start_ms + ev.duration_ms > self._base_ms
@@ -1210,7 +1249,7 @@ class ReliableAudioEngine:
             with self._lock:
                 playing = self._playing
                 if playing:
-                    self._advance_locked(self.get_current_ms())
+                    self._advance_locked(self._transport_position_locked())
                 else:
                     self._wake_event.clear()
             if playing:
