@@ -191,10 +191,13 @@ class TimingWindowTests(unittest.TestCase):
             w.on_minimap_seek(2000)
             clock.return_value = 0.020
             w.on_tick()
+            w.canvas.grab()
+            self.assertIsNotNone(w.canvas._strip)
             self.assertEqual(w.canvas.playhead_ms, 2000)
             self.assertEqual(w.karaoke_bar._find_active_idx(w.karaoke_bar.current_ms), -1)
             clock.return_value = 0.250
             w.toggle_play()
+            self.assertIsNone(w.canvas._strip)
             self.assertEqual(w.engine.get_current_ms(), 2250)
             self.assertEqual(w.canvas.playhead_ms, 2150)
             self.assertEqual(w.karaoke_bar.current_ms, 2150)

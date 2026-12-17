@@ -6,8 +6,8 @@ from operator import attrgetter
 from typing import TYPE_CHECKING
 
 from PyQt6.QtWidgets import QWidget
-from PyQt6.QtGui import QPainter, QColor, QPen, QFont, QBrush, QFontMetrics, QPainterPath
-from PyQt6.QtCore import Qt, QRectF, pyqtSignal, QCoreApplication
+from PyQt6.QtGui import QPainter, QColor, QPen, QFont, QBrush, QFontMetrics, QPainterPath, QPixmap
+from PyQt6.QtCore import Qt, QLineF, QPointF, QRectF, pyqtSignal, QCoreApplication
 from PyQt6.QtPrintSupport import QPrinter
 from harmonica_models import HarmonicaMapper
 from midi_timing import RepeatRange
@@ -18,6 +18,16 @@ if TYPE_CHECKING:
 
 _BEND_STEPS_PER_SEMITONE = 0.58
 _LABEL_ALIGN = Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft
+
+
+@dataclass(slots=True)
+class _PlaybackStrip:
+    image: QPixmap
+    view: tuple
+    start_ms: float
+    playhead_ms: float
+    next_change_ms: float
+    label_span: int
 
 
 def _print_end(note: "NoteEvent") -> float:
@@ -249,6 +259,7 @@ class ModernTabCanvas(QWidget):
 
     def __init__(self, project):
         super().__init__()
+        self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent)
         self.project = project
         self.harp_type = "Richter Diatonic (10 holes)"
         self.harp_key = "C"
@@ -300,12 +311,20 @@ class ModernTabCanvas(QWidget):
         self._label_widths: dict[tuple[str, int], dict[str, int]] = {}
         self._notes_ref = None
         self._latest_ends = array("d")
+        self._playing = False
+        self._strip: _PlaybackStrip | None = None
+
+    def set_playback_active(self, active: bool):
+        self._playing = active
+        if not active:
+            self._strip = None
 
     def invalidate_cache(self):
         self._tab_cache.clear()
         self._staff_cache.clear()
         self._font_cache.clear()
         self._label_widths.clear()
+        self._strip = None
         self._notes_ref = None
         self.update()
 
@@ -374,9 +393,17 @@ class ModernTabCanvas(QWidget):
         self.loop_changed.emit()
         self.update()
 
+    def _display_start_ms(self) -> float:
+        # Move the raster by whole device pixels. Use the same origin for the
+        # ruler and its hit tests, without quantizing the playback clock.
+        if self._playing:
+            scale = self.px_per_ms * self.devicePixelRatioF()
+            return round(self.view_start_ms * scale) / scale
+        return self.view_start_ms
+
     def _x_to_ms(self, x: float) -> float:
         max_ms = max(0.0, self.project.total_duration_ms)
-        raw = self.view_start_ms + (x - self.left_margin) / self.px_per_ms
+        raw = self._display_start_ms() + (x - self.left_margin) / self.px_per_ms
         return max(0.0, min(raw, max_ms))
 
     def _ruler_time(self, x: float, snap: bool) -> float:
@@ -392,7 +419,7 @@ class ModernTabCanvas(QWidget):
         # The ruler rounds each bar line to a pixel. In free mode only that
         # exact pixel stands for the bar time, with no magnetic zone around it.
         edge = min((bar.ms, bar.end_ms), key=lambda t: abs(t - ms))
-        line_x = self.left_margin + (edge - self.view_start_ms) * self.px_per_ms
+        line_x = self.left_margin + (edge - self._display_start_ms()) * self.px_per_ms
         if edge <= duration and round(x) == round(line_x):
             return edge
         return ms
@@ -585,24 +612,12 @@ class ModernTabCanvas(QWidget):
         path.closeSubpath()
         return path
 
-    def paintEvent(self, event):
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-
-        w = float(self.width())
-        h = float(self.height())
-        header_h = max(26, int(self.row_height * 1.25))
-
-        # Фіксуємо єдиний знімок часу та координати початку вікна на весь кадр,
-        # щоб полотно, тактові лінії на лінійці та курсор часу були синхронізовані до субпікселя
-        start_ms = float(self.view_start_ms)
-        cur_playhead_ms = float(self.playhead_ms)
-        end_ms = start_ms + self.get_visible_duration_ms() + 100.0
-
+    def _draw_score(self, painter, start_ms, end_ms, width, playhead_ms):
         painter.save()
         painter.translate(0.0, -float(self.scroll_y))
-        content_rect = QRectF(0.0, 0.0, w, float(self.get_total_content_height()))
-        self.render_viewport_slice(
+        height = max(self.get_total_content_height(), self.height() + self.scroll_y)
+        content_rect = QRectF(0.0, 0.0, width, float(height))
+        result = self.render_viewport_slice(
             painter,
             start_ms=start_ms,
             end_ms=end_ms,
@@ -611,9 +626,75 @@ class ModernTabCanvas(QWidget):
             row_height=self.row_height,
             font_px=int(self.tab_font_size * 1.3),
             is_printing=False,
-            override_playhead_ms=cur_playhead_ms
+            override_playhead_ms=playhead_ms
         )
         painter.restore()
+        return result
+
+    def _paint_score(self, painter, start_ms, end_ms, playhead_ms):
+        """Reuse the scrolling score until the next visible attack or release."""
+        w, h = self.width(), self.height()
+        ratio = self.devicePixelRatioF()
+        ahead = 160
+        # Limit the extra backing store to about 46 MiB even at high DPI.
+        if (not self._playing or not self.project.notes
+                or (w + ahead) * h * ratio ** 2 > 12_000_000):
+            self._strip = None
+            self._draw_score(painter, start_ms, end_ms, w, playhead_ms)
+            return
+
+        view = (w, h, ratio, self.scroll_y, self.row_height, self.px_per_ms, self.left_margin,
+                id(self.project.notes), len(self.project.notes), frozenset(self.project.visible_tracks),
+                self.highlighted_track, self.tab_font_family, self.tab_font_size,
+                self.tab_height_scale, self.tab_display_mode, self.color_mode,
+                self.accidental_mode, self.harp_type, self.harp_key)
+        strip = self._strip
+        shift = round((start_ms - strip.start_ms) * self.px_per_ms * ratio) / ratio if strip else 0
+        if (strip is None or strip.view != view or not 0 <= shift <= ahead
+                or not strip.playhead_ms <= playhead_ms < strip.next_change_ms):
+            if strip is not None and strip.view == view:
+                image = strip.image
+            else:
+                image = QPixmap(math.ceil((w + ahead) * ratio), math.ceil(h * ratio))
+                if image.isNull():
+                    self._strip = None
+                    self._draw_score(painter, start_ms, end_ms, w, playhead_ms)
+                    return
+                image.setDevicePixelRatio(ratio)
+                image.fill(self.theme["bg"])
+            target = QPainter(image)
+            target.setRenderHint(QPainter.RenderHint.Antialiasing)
+            try:
+                change, span = self._draw_score(target, start_ms, end_ms + ahead / self.px_per_ms,
+                                                w + ahead, playhead_ms)
+            finally:
+                target.end()
+            strip = self._strip = _PlaybackStrip(image, view, start_ms, playhead_ms, change, span)
+            shift = 0
+
+        painter.drawPixmap(QPointF(-shift, 0), strip.image)
+        if shift:
+            # Clefs stay fixed. Notes entering from the left need their label
+            # and bend recomputed at the cut, with space to see the next attack.
+            edge = self.left_margin + strip.label_span
+            painter.save()
+            painter.setClipRect(0, 0, edge, h)
+            right = edge + strip.label_span
+            self._draw_score(painter, start_ms, start_ms + 2 * strip.label_span / self.px_per_ms,
+                             right, playhead_ms)
+            painter.restore()
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+        w = float(self.width())
+        h = float(self.height())
+        header_h = max(26, int(self.row_height * 1.25))
+        cur_playhead_ms = float(self.playhead_ms)
+        start_ms = self._display_start_ms()
+        end_ms = start_ms + self.get_visible_duration_ms() + 100.0
+        self._paint_score(painter, start_ms, end_ms, cur_playhead_ms)
 
         has_loop = (
             self.loop_start_ms is not None
@@ -673,7 +754,8 @@ class ModernTabCanvas(QWidget):
 
             if bx >= self.left_margin - 2:
                 painter.setPen(QPen(self.theme["bar_line"], 1.5))
-                painter.drawLine(bx_px, 2, bx_px, header_h - 2)
+                line_x = bx if self._playing else bx_px
+                painter.drawLine(QLineF(line_x, 2, line_x, header_h - 2))
 
                 painter.setPen(QPen(self.theme["bar_text"]))
                 label = f"{m.bar_number}" + (f" ({m.numerator}/{m.denominator})" if m.is_signature_change and m.bar_number > 1 else "")
@@ -688,7 +770,8 @@ class ModernTabCanvas(QWidget):
                         continue
                     tick_top = header_h - (10 if (beats % 2 == 0 and b == beats // 2) else 6)
                     painter.setPen(sub_pen)
-                    painter.drawLine(int(round(sub_x)), int(tick_top), int(round(sub_x)), header_h - 2)
+                    line_x = sub_x if self._playing else round(sub_x)
+                    painter.drawLine(QLineF(line_x, tick_top, line_x, header_h - 2))
 
         if not self.project.notes:
             hint_rect = QRectF(self.left_margin, header_h, w - self.left_margin, h - header_h)
@@ -696,7 +779,7 @@ class ModernTabCanvas(QWidget):
             painter.setFont(self._make_px_font("Sans", 18, bold=False))
             painter.drawText(hint_rect, Qt.AlignmentFlag.AlignCenter, self.empty_hint_text)
 
-        px = self.left_margin + (cur_playhead_ms - start_ms) * self.px_per_ms
+        px = self.left_margin + (cur_playhead_ms - self.view_start_ms) * self.px_per_ms
         if self.left_margin - 2 <= px <= w + 2:
             px_int = int(round(px))
             painter.setPen(QPen(self.theme["playhead"], 2.4))
@@ -764,6 +847,9 @@ class ModernTabCanvas(QWidget):
                 painter.drawLine(int(left_pad - 10), int(y_center), int(right_edge), int(y_center))
             elif d_idx == self.MIDDLE_C_LINE:
                 pen = QPen(staff_color, 1.1, Qt.PenStyle.DashLine)
+                if self._playing and not is_printing:
+                    # Keep the dash phase continuous at the left cut.
+                    pen.setDashOffset((start_ms * px_per_ms / pen.widthF()) % sum(pen.dashPattern()))
                 painter.setPen(pen)
                 painter.drawLine(int(left_pad - 10), int(y_center), int(right_edge), int(y_center))
             elif not is_printing:
@@ -777,6 +863,9 @@ class ModernTabCanvas(QWidget):
         beat_color.setAlpha(95 if not is_printing else 110)
         mid_beat_color = QColor(bar_color)
         mid_beat_color.setAlpha(155 if not is_printing else 160)
+        # Rounding lines to logical pixels would put the moving part of a
+        # beat up to one pixel away from its fixed edge at 125% scaling.
+        moving = self._playing and not is_printing
 
         for m in self._visible_measures(start_ms, end_ms):
             bx = left_pad + (m.ms - start_ms) * px_per_ms
@@ -784,7 +873,10 @@ class ModernTabCanvas(QWidget):
 
             if bx >= left_pad - 2 and bx <= right_edge:
                 painter.setPen(QPen(bar_color, 1.5 if m.is_signature_change else 1.1))
-                painter.drawLine(bx_px, int(origin_y), bx_px, int(target_rect.bottom()))
+                if moving:
+                    painter.drawLine(QLineF(bx, origin_y, bx, target_rect.bottom()))
+                else:
+                    painter.drawLine(bx_px, int(origin_y), bx_px, int(target_rect.bottom()))
                 if m.ms == end_ms:
                     # Keep the closing line. The following bar belongs to the next slice.
                     break
@@ -812,7 +904,10 @@ class ModernTabCanvas(QWidget):
                         Qt.PenStyle.DashLine if is_half_bar else Qt.PenStyle.DotLine
                     )
                     painter.setPen(pen)
-                    painter.drawLine(int(round(sub_x)), int(origin_y + 22), int(round(sub_x)), int(target_rect.bottom()))
+                    if moving:
+                        painter.drawLine(QLineF(sub_x, origin_y + 22, sub_x, target_rect.bottom()))
+                    else:
+                        painter.drawLine(int(round(sub_x)), int(origin_y + 22), int(round(sub_x)), int(target_rect.bottom()))
 
         tab_font = self._make_px_font(self.tab_font_family, font_px, bold=True)
         acc_font = self._make_px_font("Sans", max(10, int(font_px * 0.78)), bold=True)
@@ -821,6 +916,7 @@ class ModernTabCanvas(QWidget):
         box_h = max(row_height * self.tab_height_scale, fm.height() + 3)
 
         cur_ms = override_playhead_ms if override_playhead_ms is not None else self.playhead_ms
+        next_change = math.inf
         items = []
         notes_list = self.project.notes
         start_note_idx = self._get_note_search_range(start_ms)
@@ -882,6 +978,10 @@ class ModernTabCanvas(QWidget):
                 and is_hi
                 and ev.start_ms <= cur_ms < (ev.start_ms + ev.duration_ms)
             )
+            if is_active:
+                next_change = min(next_change, note_end)
+            elif is_hi and ev.start_ms > cur_ms:
+                next_change = min(next_change, ev.start_ms)
 
             path = None
             if ev.bend_points and vis_end > vis_start:
@@ -952,7 +1052,10 @@ class ModernTabCanvas(QWidget):
                 acc_c = QColor("#111111") if is_printing else QColor(self.theme["bar_text"])
                 acc_c.setAlphaF(track_opacity)
                 painter.setPen(QPen(acc_c))
-                painter.drawText(int(x + 1), int(y - 2), accidental)
+                if moving:
+                    painter.drawText(QPointF(x + 1, y - 2), accidental)
+                else:
+                    painter.drawText(int(x + 1), int(y - 2), accidental)
                 painter.setFont(tab_font)
 
             label_h = tab.label_box.height()
@@ -1052,6 +1155,7 @@ class ModernTabCanvas(QWidget):
                 painter.drawText(int(x), int(y + clef_px * baseline), glyph)
 
         painter.restore()
+        return next_change, max(widths.values(), default=0) + 12
 
     def _print_bounds(self, notes):
         # Use one staff across pages, including bends and pitches outside the

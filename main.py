@@ -2001,6 +2001,7 @@ class HarmoTabApp(QMainWindow):
 
         # Only explicit navigation seeks. The displayed cursor includes audio latency.
         self.engine.play()
+        self.canvas.set_playback_active(True)
         self.ui_timer.start()
         self.btn_play.setText("⏸")
 
@@ -2075,6 +2076,7 @@ class HarmoTabApp(QMainWindow):
         else:
             self.engine.pause()
             self.ui_timer.stop()
+            self.canvas.set_playback_active(False)
             # The last Qt frame may precede the actual pause by several beats.
             self.on_tick()
             self.btn_play.setText("▶")
@@ -2084,6 +2086,7 @@ class HarmoTabApp(QMainWindow):
         if self.engine.is_playing():
             self.engine.pause()
         self.ui_timer.stop()
+        self.canvas.set_playback_active(False)
         self.rewind_to_start()
 
     def _set_cursor_ms(self, ms: float):

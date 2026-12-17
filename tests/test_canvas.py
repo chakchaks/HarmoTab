@@ -60,6 +60,69 @@ class CanvasTests(unittest.TestCase):
             painter.end()
         return painter
 
+    def test_playback_reuses_score_only_until_attack_release_or_rewind(self):
+        c = self.canvas
+        c.resize(750, 500)
+        c.set_scroll_y(440)
+        c.px_per_ms = 0.2
+        c.project.notes = [NoteEvent(0, 0, 60, 90, 1000, 500)]
+        c.project.visible_tracks = {0}
+        c.set_playback_active(True)
+
+        def frame(ms):
+            c.playhead_ms = ms
+            image = c.grab().toImage()
+            # Inside the note, past its text and away from the playhead.
+            x = c.left_margin + (1375 - c.view_start_ms) * c.px_per_ms
+            y = (c.MAX_DIATONIC - c.MIDDLE_C_LINE + 0.5) * c.row_height + 32 - c.scroll_y
+            ratio = image.devicePixelRatio()
+            return image.pixelColor(round(x * ratio), round(y * ratio))
+
+        resting = frame(990)
+        before = c._strip
+        self.assertIsNotNone(before)
+        c.view_start_ms = 20
+        self.assertEqual(frame(999), resting)
+        self.assertIs(c._strip, before)
+        active = frame(1000)
+        self.assertNotEqual(active, resting)
+        self.assertEqual(frame(1499), active)
+        self.assertEqual(frame(1500), resting)
+        self.assertEqual(frame(1000), active)
+        c.project.visible_tracks.clear()
+        self.assertNotEqual(frame(1000), active)
+        c.set_playback_active(False)
+        self.assertIsNone(c._strip)
+
+    def test_scrolled_bend_left_edge_matches_fresh_paint_after_zoom_and_scroll(self):
+        c = self.canvas
+        c.resize(750, 500)
+        c.set_scroll_y(440)
+        c.px_per_ms = 0.2
+        note = NoteEvent(0, 0, 70, 90, 0, 2000)
+        note.bend_points = [PitchBendPoint(100, -2, -8192)]
+        c.project.notes = [note]
+        c.project.visible_tracks = {0}
+        c.set_playback_active(True)
+        c.grab()
+        original = c._strip
+        c.view_start_ms = 240
+        scrolled = c.grab().toImage()
+        self.assertIs(c._strip, original)
+        c.invalidate_cache()
+        fresh = c.grab().toImage()
+        ratio = fresh.devicePixelRatio()
+        edge = (0, 0, round((c.left_margin + 40) * ratio), round(440 * ratio))
+        self.assertEqual(scrolled.copy(*edge), fresh.copy(*edge))
+        previous = c._strip
+        c.set_scroll_y(350)
+        c.grab()
+        self.assertIsNot(c._strip, previous)
+        previous = c._strip
+        c.px_per_ms = 0.3
+        c.grab()
+        self.assertIsNot(c._strip, previous)
+
     def test_pitch_bend_has_one_attack_label_and_retains_shape_and_color(self):
         for model in (12, 14):
             self.canvas.harp_type = f"Chromatic ({model} holes, Solo)"
