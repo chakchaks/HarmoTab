@@ -4,8 +4,10 @@ import sys
 import time
 import threading
 import bisect
+from array import array
 from collections.abc import Iterable
 from dataclasses import dataclass
+from itertools import accumulate
 from operator import attrgetter, itemgetter
 from typing import Literal
 
@@ -164,8 +166,15 @@ class NoteEvent:
         self.velocity = velocity
         self.start_ms = start_ms
         self.duration_ms = duration_ms
+        self.release_ms = start_ms + duration_ms
         self.prefer_flat: bool | None = None
         self.bend_points: list[PitchBendPoint] = []
+
+    def set_release(self, ms: float):
+        # The minimum playback duration must not resurrect a released note
+        # when a loop starts a few milliseconds after its MIDI note-off.
+        self.release_ms = ms
+        self.duration_ms = max(35.0, ms - self.start_ms)
 
 
 class LyricEvent:
@@ -532,7 +541,7 @@ class MidiProject:
                 key = (source, msg.channel, msg.note)
                 if key in active_notes:
                     ev = active_notes[key].pop(0)
-                    ev.duration_ms = max(35.0, current_ms - ev.start_ms)
+                    ev.set_release(current_ms)
                     if not active_notes[key]:
                         del active_notes[key]
 
@@ -540,7 +549,7 @@ class MidiProject:
         for (source, _, _), pending in active_notes.items():
             for ev in pending:
                 remaining = track_end_ms[source] - ev.start_ms
-                ev.duration_ms = max(35.0, remaining)
+                ev.set_release(track_end_ms[source])
                 ev.bend_points = [bp for bp in ev.bend_points if bp.offset_ms <= remaining]
 
         for ev in self.notes:
@@ -661,6 +670,7 @@ class ReliableAudioEngine:
         self.output_id = "auto"
         self.output_label = "Auto"
         self._note_starts: list[float] = []
+        self._latest_releases = array("d")
         self._next_note: int | None = None
         self._next_control = project.control_position(0)
         self._seek_ms = 0.0
@@ -1089,9 +1099,14 @@ class ReliableAudioEngine:
         if self._notes_ref is not self.project.notes:
             self._notes_ref = None
             self._note_starts.clear()
+            self._latest_releases = array("d")
 
-    def seek(self, ms: float) -> float:
+    def seek(self, ms: float, *, selection: RepeatRange | None = None) -> float:
         with self._lock:
+            # Releasing the ruler while playing must install the boundaries
+            # before the worker can dispatch the first tick after this seek.
+            if selection is not None:
+                self._repeat = selection
             ms = max(0.0, ms)
             if self._playing and self._repeat and not self._repeat.contains(ms):
                 ms = self._repeat.start_ms
@@ -1120,7 +1135,7 @@ class ReliableAudioEngine:
         self._base_ms = self._transport_position_locked()
         self._paused_notes.extend(
             ev for voice in self._voices.values() for ev in voice.owners.values()
-            if ev.channel != 9 and ev.start_ms + ev.duration_ms > self._base_ms
+            if ev.channel != 9 and self._voice_end(ev) > self._base_ms
         )
 
     def pause(self):
@@ -1143,6 +1158,9 @@ class ReliableAudioEngine:
             self._send_pitch_bend(ch, raw)
             self._channel_pitch[ch] = raw
 
+    def _voice_end(self, ev: NoteEvent) -> float:
+        return ev.release_ms if ev.start_ms < self._seek_ms else ev.start_ms + ev.duration_ms
+
     def _start_voice_locked(self, ev: NoteEvent, now: float, *, resuming=False):
         key = (ev.channel, ev.note)
         voice = self._voices.get(key)
@@ -1151,7 +1169,7 @@ class ReliableAudioEngine:
         else:
             # Several pitches may collapse onto the same key during transposition.
             previous = voice.owners.get(ev.track_idx)
-            if previous is None or ev.start_ms + ev.duration_ms > previous.start_ms + previous.duration_ms:
+            if previous is None or self._voice_end(ev) > self._voice_end(previous):
                 voice.owners[ev.track_idx] = ev
             if resuming or voice.last_start_ms == ev.start_ms:
                 return
@@ -1164,7 +1182,7 @@ class ReliableAudioEngine:
         sounding = set()
         for key, voice in list(self._voices.items()):
             for row, ev in list(voice.owners.items()):
-                if ((now is not None and ev.start_ms + ev.duration_ms <= now)
+                if ((now is not None and self._voice_end(ev) <= now)
                         or (muted is not None and row in muted)):
                     del voice.owners[row]
             if voice.owners:
@@ -1218,16 +1236,22 @@ class ReliableAudioEngine:
             self._notes_ref = notes
             self._notes_len = len(notes)
             self._note_starts = [ev.start_ms for ev in notes]
+            # Chords end out of order. A running maximum lets each wrap skip
+            # the prefix in which every key has already been released.
+            self._latest_releases = array("d", accumulate((ev.release_ms for ev in notes), max))
 
     def _advance_locked(self, cur_ms: float):
         self._ensure_note_index()
         notes = self.project.notes
+        restore_before = 0
         if self._next_note is None:
             self._next_note = bisect.bisect_left(self._note_starts, self._seek_ms)
+            if self._repeat and self._seek_ms == self._repeat.start_ms:
+                restore_before = self._next_note
             self._last_advance_ms = None
         self._release_voices_locked(now=cur_ms)
         for ev in self._paused_notes:
-            if ev.start_ms + ev.duration_ms > cur_ms and ev.track_idx in self.project.audible_tracks:
+            if self._voice_end(ev) > cur_ms and ev.track_idx in self.project.audible_tracks:
                 self._start_voice_locked(ev, cur_ms, resuming=True)
         self._paused_notes.clear()
 
@@ -1243,6 +1267,15 @@ class ReliableAudioEngine:
                 self._start_voice_locked(ev, cur_ms)
 
         self._consume_controls_locked(cur_ms, len(self.project.channel_events))
+
+        # Dispatch real attacks first. A sustained unison then joins its
+        # existing voice without replacing the attack velocity or retriggering.
+        if restore_before:
+            first = bisect.bisect_right(self._latest_releases, cur_ms, hi=restore_before)
+            for i in range(first, restore_before):
+                ev = notes[i]
+                if ev.channel != 9 and ev.release_ms > cur_ms and ev.track_idx in self.project.audible_tracks:
+                    self._start_voice_locked(ev, cur_ms, resuming=True)
 
         previous_ms = self._last_advance_ms
         self._last_advance_ms = cur_ms

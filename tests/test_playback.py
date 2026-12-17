@@ -137,6 +137,46 @@ class PlaybackTests(unittest.TestCase):
         self.assertEqual([m.program for _, m in self.messages if m.type == "program_change"],
                          [8, 19, 8, 8, 8])
 
+    def test_repeat_restores_only_sounding_melody_with_controls_and_exact_attacks(self):
+        p = parse(on(48), on(59, channel=1), on(42, channel=9),
+                  mido.Message("program_change", program=33, time=100),
+                  mido.Message("control_change", control=7, value=76),
+                  mido.Message("pitchwheel", pitch=-1024),
+                  on(62, time=385), off(62, time=15),  # 35 ms display minimum crosses the edge
+                  on(36, channel=9), on(70), off(36, channel=9, time=60),
+                  off(42, channel=9), off(48, time=140), off(59, channel=1),
+                  on(72, time=300), off(70, time=200), off(72))
+        p.visible_tracks.clear()
+        e = self.make_engine(p)
+        e.mute_track_now(1)
+        e.seek(500)  # Ruler seeks before enabling the new region.
+        e.set_repeat(RepeatRange(500, 1000))
+        with patch("midi_engine.time.perf_counter", return_value=0.) as clock:
+            e.play()
+            for self.now in (0, 60, 200, 503, 560, 700):
+                clock.return_value = self.now / 1000
+                e._advance_locked(e._transport_position_locked())
+        self.assertEqual([(t, n) for t, kind, n in self.notes() if kind == "note_on"],
+                         [(t, n) for t in (0, 503) for n in (36, 70, 48)])
+        self.assertEqual([(t, n) for t, kind, n in self.notes() if kind == "note_off"],
+                         [(60, 36), (200, 48), (503, 70), (560, 36), (700, 48)])
+        for t in (0, 503):
+            sent = [m.bytes() for time, m in self.messages if time == t]
+            for command in ([0xC0, 33], [0xB0, 7, 76], [0xE0, 0, 56]):
+                self.assertLess(sent.index(command), sent.index([0x90, 48, 64]))
+
+    def test_repeat_attack_wins_unison_and_late_poll_skips_ended_tails(self):
+        p = parse(on(60), on(61), on(62, time=500, velocity=88),
+                  off(61, time=5), off(62, time=95), off(60, time=200))
+        p.notes[2].note = 60  # A transposition can collapse two pitches onto one key.
+        e = self.make_engine(p)
+        e.set_repeat(RepeatRange(500, 1000))
+        e.play()
+        for self.now in (510, 600, 800):
+            e._advance_locked(self.now)
+        self.assertEqual(self.notes(), [(510, "note_on", 60), (800, "note_off", 60)])
+        self.assertEqual([m.velocity for _, m in self.messages if m.type == "note_on"], [88])
+
     def test_wrap_before_pause_and_slow_reset_keep_fractional_progress(self):
         e = self.make_engine(parse(on(), off(time=1000)))
         e.set_repeat(RepeatRange(0, 1000))

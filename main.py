@@ -2066,7 +2066,8 @@ class HarmoTabApp(QMainWindow):
     def _seek_to(self, ms: float) -> float:
         if self._count_in_active:
             self._cancel_count_in()
-        target = self.engine.seek(min(ms, self.project.total_duration_ms))
+        selection = self.canvas.selected_repeat() if self.btn_loop.isChecked() else None
+        target = self.engine.seek(min(ms, self.project.total_duration_ms), selection=selection)
         self._set_cursor_ms(target)
         return target
 

@@ -74,6 +74,22 @@ class TimingWindowTests(unittest.TestCase):
         QTest.mouseDClick(c, left, normal, at(2000))
         self.assertIsNone(c.selected_repeat())
 
+    def test_live_selection_is_installed_before_the_first_audio_tick(self):
+        from PyQt6.QtCore import QPoint, Qt
+        from PyQt6.QtTest import QTest
+
+        w = self.window
+        c = w.canvas
+        c.px_per_ms = 0.1
+        w.btn_loop.setChecked(True)
+        w.engine.play()
+        left = Qt.MouseButton.LeftButton
+        QTest.mousePress(c, left, pos=QPoint(c.left_margin + 100, 10))
+        # Simulate the worker running while Qt is still updating the cursor.
+        with patch.object(w, "_set_cursor_ms", side_effect=w.engine._advance_locked):
+            QTest.mouseRelease(c, left, pos=QPoint(c.left_margin + 400, 10))
+        self.assertEqual(len(w.engine._voices), 1)
+
     def test_free_ruler_uses_exact_bar_pixels_and_shift_only_for_one_drag(self):
         from PyQt6.QtCore import QPoint, Qt
         from PyQt6.QtTest import QTest
