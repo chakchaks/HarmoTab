@@ -256,6 +256,8 @@ class ModernTabCanvas(QWidget):
     TREBLE_LINES = {30, 32, 34, 36, 38}
     BASS_LINES = {18, 20, 22, 24, 26}
     MIDDLE_C_LINE = 28
+    PLAYHEAD_MODES = ("vertical", "bar", "both", "highlight")
+    PROGRESS_POSITIONS = ("below", "above")
 
     def __init__(self, project):
         super().__init__()
@@ -268,6 +270,9 @@ class ModernTabCanvas(QWidget):
         self.accidental_mode = "auto"
         self.highlighted_track: int | None = None
         self.playhead_ms = 0.0
+        self.playhead_mode = "vertical"
+        self.progress_position = "below"
+        self.progress_width = 3
 
         self.bar_label_prefix = "Такт"
         self.empty_hint_text = "Натисніть «📂 Файл» (Ctrl+O) або перетягніть MIDI / KAR файл у вікно"
@@ -738,7 +743,11 @@ class ModernTabCanvas(QWidget):
         painter.setPen(QPen(self.theme["bar_line"], 1.3))
         painter.drawLine(0, header_h, int(w), header_h)
 
-        num, denom = self.project.signature_at_ms(cur_playhead_ms)
+        # A file ending on a downbeat still belongs to its last audible bar.
+        duration = self.project.total_duration_ms
+        bar_time = math.nextafter(duration, 0.0) if cur_playhead_ms >= duration > 0 else cur_playhead_ms
+        current_bar = self.project.measure_at_ms(bar_time)
+        num, denom = (current_bar.numerator, current_bar.denominator) if current_bar else self.project.time_sig
         painter.setFont(self._make_px_font("Sans", max(11, int(self.row_height * 0.6)), bold=True))
         hdr_txt_color = QColor("#1E272E") if self.theme["bg"].lightnessF() > 0.55 else self.theme["text"]
         painter.setPen(QPen(hdr_txt_color))
@@ -780,7 +789,7 @@ class ModernTabCanvas(QWidget):
             painter.drawText(hint_rect, Qt.AlignmentFlag.AlignCenter, self.empty_hint_text)
 
         px = self.left_margin + (cur_playhead_ms - self.view_start_ms) * self.px_per_ms
-        if self.left_margin - 2 <= px <= w + 2:
+        if self.playhead_mode in ("vertical", "both") and self.left_margin - 2 <= px <= w + 2:
             px_int = int(round(px))
             painter.setPen(QPen(self.theme["playhead"], 2.4))
             painter.drawLine(px_int, 0, px_int, int(h))
@@ -799,6 +808,24 @@ class ModernTabCanvas(QWidget):
             painter.drawRoundedRect(badge, 4, 4)
             painter.setPen(QColor("#FFFFFF"))
             painter.drawText(badge, Qt.AlignmentFlag.AlignCenter, caption)
+
+        if self.playhead_mode in ("bar", "both") and current_bar and duration > 0:
+            # Paint only on the ruler. The left end may be off screen while
+            # the marker follows the same display clock as the vertical line.
+            left = self.left_margin + (current_bar.ms - start_ms) * self.px_per_ms
+            if px >= self.left_margin and left <= w:
+                thickness = self.progress_width
+                radius = thickness * 0.5 + 1.5
+                y = radius if self.progress_position == "above" else float(header_h)
+                color = self.theme["playhead"]
+                painter.save()
+                painter.setClipRect(QRectF(self.left_margin, 0, w - self.left_margin, header_h + radius))
+                painter.setPen(QPen(color, thickness, Qt.PenStyle.SolidLine, Qt.PenCapStyle.FlatCap))
+                painter.drawLine(QLineF(max(left, self.left_margin), y, max(left, px), y))
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(color)
+                painter.drawEllipse(QPointF(px, y), radius, radius)
+                painter.restore()
 
     def _prefer_flats_for(self, ev):
         if ev.channel == 9:

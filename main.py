@@ -116,6 +116,15 @@ BUILTIN_TRANSLATIONS = {
         "lbl_font": "Шрифт табів:",
         "lbl_font_size": "Розмір шрифту:",
         "lbl_height": "Висота блоків табів:",
+        "lbl_playhead": "Курсор відтворення",
+        "playhead_vertical": "Вертикальна лінія",
+        "playhead_bar": "Прогрес такту",
+        "playhead_both": "Лінія та прогрес такту",
+        "playhead_highlight": "Лише підсвічування табів",
+        "lbl_progress_line": "Смуга прогресу",
+        "progress_below": "Під номерами тактів",
+        "progress_above": "Над номерами тактів",
+        "progress_width": "Товщина смуги",
         "lbl_zoom_x": "Горизонтальний зум (X):",
         "lbl_zoom_y": "Вертикальний крок стану (Y):",
         "zoom_x_tip": "Масштаб по осі X (подвійний клік — скинути на стандартний)",
@@ -247,6 +256,15 @@ BUILTIN_TRANSLATIONS = {
         "lbl_font": "Tab font:",
         "lbl_font_size": "Font size:",
         "lbl_height": "Tab block height:",
+        "lbl_playhead": "Playback cursor",
+        "playhead_vertical": "Vertical line",
+        "playhead_bar": "Bar progress",
+        "playhead_both": "Line and bar progress",
+        "playhead_highlight": "Tab highlights only",
+        "lbl_progress_line": "Progress line",
+        "progress_below": "Below bar numbers",
+        "progress_above": "Above bar numbers",
+        "progress_width": "Line thickness",
         "lbl_zoom_x": "Horizontal zoom (X):",
         "lbl_zoom_y": "Vertical staff step (Y):",
         "zoom_x_tip": "Horizontal zoom along X axis (double-click to reset)",
@@ -477,10 +495,11 @@ class AppearanceSettingsDialog(QDialog):
         self.setStyleSheet("""
             QDialog { background-color: #21252B; color: #E6E6E6; }
             QLabel { color: #D8DEE9; font-size: 13px; }
-            QFontComboBox, QSpinBox {
+            QComboBox, QSpinBox {
                 background-color: #2C313A; color: #F0F0F0;
                 border: 1px solid #3E4451; border-radius: 4px; padding: 4px 8px;
             }
+            QComboBox:disabled, QSpinBox:disabled { color: #8E96A4; }
             QPushButton {
                 background-color: #2C313A; color: #E6E6E6;
                 border: 1px solid #3E4451; border-radius: 4px; padding: 5px 14px;
@@ -517,6 +536,31 @@ class AppearanceSettingsDialog(QDialog):
         h_row.addWidget(self.slider_tab_h)
         h_row.addWidget(self.lbl_tab_h_val)
         form.addRow(app_window.tr_text("lbl_height"), h_row)
+
+        self.playhead_combo = QComboBox()
+        for mode in self.canvas.PLAYHEAD_MODES:
+            self.playhead_combo.addItem(app_window.tr_text(f"playhead_{mode}"), mode)
+        self.playhead_combo.setCurrentIndex(self.playhead_combo.findData(self.canvas.playhead_mode))
+        form.addRow(app_window.tr_text("lbl_playhead"), self.playhead_combo)
+
+        progress_row = QHBoxLayout()
+        self.progress_combo = QComboBox()
+        for pos in self.canvas.PROGRESS_POSITIONS:
+            self.progress_combo.addItem(app_window.tr_text(f"progress_{pos}"), pos)
+        self.progress_combo.setCurrentIndex(self.progress_combo.findData(self.canvas.progress_position))
+        self.progress_spin = QSpinBox()
+        self.progress_spin.setRange(2, 5)
+        self.progress_spin.setSuffix(" px")
+        self.progress_spin.setValue(self.canvas.progress_width)
+        self.progress_spin.setToolTip(app_window.tr_text("progress_width"))
+        self.progress_spin.setAccessibleName(app_window.tr_text("progress_width"))
+        progress_row.addWidget(self.progress_combo, 1)
+        progress_row.addWidget(self.progress_spin)
+        form.addRow(app_window.tr_text("lbl_progress_line"), progress_row)
+        self.playhead_combo.currentIndexChanged.connect(self._on_playhead_changed)
+        self.progress_combo.currentIndexChanged.connect(self._on_playhead_changed)
+        self.progress_spin.valueChanged.connect(self._on_playhead_changed)
+        self._on_playhead_changed()
 
         zx_row = QHBoxLayout()
         cur_zx = int(round(self.canvas.px_per_ms * 100))
@@ -580,6 +624,15 @@ class AppearanceSettingsDialog(QDialog):
     def _on_font_changed(self, font: QFont):
         self.canvas.tab_font_family = font.family()
         self.canvas.invalidate_cache()
+
+    def _on_playhead_changed(self):
+        self.canvas.playhead_mode = self.playhead_combo.currentData()
+        self.canvas.progress_position = self.progress_combo.currentData()
+        self.canvas.progress_width = self.progress_spin.value()
+        show_progress = self.canvas.playhead_mode in ("bar", "both")
+        self.progress_combo.setEnabled(show_progress)
+        self.progress_spin.setEnabled(show_progress)
+        self.canvas.update()
 
     def _on_font_size_changed(self, size: int):
         self.canvas.tab_font_size = size
@@ -1638,6 +1691,9 @@ class HarmoTabApp(QMainWindow):
         s.setValue("midi_out_device", self.midi_out_combo.currentData() or "auto")
         s.setValue("scroll_mode", self.scroll_mode_combo.currentData())
         s.setValue("tab_display_mode", self.tab_display_combo.currentData())
+        s.setValue("playhead_mode", self.canvas.playhead_mode)
+        s.setValue("progress_position", self.canvas.progress_position)
+        s.setValue("progress_width", self.canvas.progress_width)
         s.setValue("accidental_mode", self.canvas.accidental_mode)
         s.setValue("color_mode", self.color_mode_combo.currentData())
         s.setValue("font_family", self.canvas.tab_font_family)
@@ -1708,6 +1764,12 @@ class HarmoTabApp(QMainWindow):
         idx = self.scroll_mode_combo.findData(sm)
         if idx >= 0:
             self.scroll_mode_combo.setCurrentIndex(idx)
+
+        mode = text("playhead_mode")
+        self.canvas.playhead_mode = mode if mode in self.canvas.PLAYHEAD_MODES else "vertical"
+        position = text("progress_position")
+        self.canvas.progress_position = position if position in self.canvas.PROGRESS_POSITIONS else "below"
+        self.canvas.progress_width = number("progress_width", 3, 2, 5)
 
         tdm = text("tab_display_mode", "holes")
         idx = self.tab_display_combo.findData(tdm)
