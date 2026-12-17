@@ -1383,6 +1383,9 @@ class HarmoTabApp(QMainWindow):
 
         self.btn_tools.setMenu(tools_menu)
         tb_view.addWidget(self.btn_tools)
+        # A toolbar can move its menu button into overflow on smaller screens.
+        # Keep the same shortcuts active for the whole main window.
+        self.addActions([action for action in self.transpose_menu.actions() if not action.shortcut().isEmpty()])
 
         self.btn_undo_tr = QPushButton("↩")
         self.btn_undo_tr.setObjectName("PlayerTransportBtn")

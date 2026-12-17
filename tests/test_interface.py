@@ -135,6 +135,7 @@ slide=#112233
 
         w = self.window()
         w.load_midi_path(str(Path(__file__).parent / "fixtures" / "S1-Clock.mid"))
+        w.resize(800, 600)  # Force the Tools button into toolbar overflow.
         w.show()
         w.apply_language("en")
         w.activateWindow()
