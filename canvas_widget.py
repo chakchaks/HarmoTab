@@ -293,7 +293,7 @@ class ModernTabCanvas(QWidget):
     TREBLE_LINES = {30, 32, 34, 36, 38}
     BASS_LINES = {18, 20, 22, 24, 26}
     MIDDLE_C_LINE = 28
-    PLAYHEAD_MODES = ("vertical", "bar", "both", "highlight")
+    PLAYHEAD_MODES = ("vertical", "bar", "both", "highlight", "progress_tabs")
     PROGRESS_POSITIONS = ("below", "above")
 
     def __init__(self, project):
@@ -358,6 +358,14 @@ class ModernTabCanvas(QWidget):
         self._latest_ends = array("d")
         self._playing = False
         self._strip: _PlaybackStrip | None = None
+
+    @property
+    def shows_progress_line(self) -> bool:
+        return self.playhead_mode in ("bar", "both", "progress_tabs")
+
+    @property
+    def highlights_played_tabs(self) -> bool:
+        return self.playhead_mode in ("highlight", "progress_tabs")
 
     def set_playback_active(self, active: bool):
         self._playing = active
@@ -693,7 +701,7 @@ class ModernTabCanvas(QWidget):
                 id(self.project.notes), len(self.project.notes), frozenset(self.project.visible_tracks),
                 self.highlighted_track, self.tab_font_family, self.tab_font_size,
                 self.tab_height_scale, self.tab_display_mode, self.compact_holes, self.color_mode,
-                self.accidental_mode, self.harp_type, self.harp_key, self.playhead_mode == "highlight")
+                self.accidental_mode, self.harp_type, self.harp_key, self.highlights_played_tabs)
         strip = self._strip
         shift = round((start_ms - strip.start_ms) * self.px_per_ms * ratio) / ratio if strip else 0
         if (strip is None or strip.view != view or not 0 <= shift <= ahead
@@ -850,7 +858,7 @@ class ModernTabCanvas(QWidget):
             painter.setPen(QColor("#FFFFFF"))
             painter.drawText(badge, Qt.AlignmentFlag.AlignCenter, caption)
 
-        if self.playhead_mode in ("bar", "both") and duration > 0 and px >= self.left_margin:
+        if self.shows_progress_line and duration > 0 and px >= self.left_margin:
             # Cover the visible part of every elapsed bar, even when the
             # user scrolls back and the playhead itself is off the right edge.
             thickness = self.progress_width
@@ -986,8 +994,8 @@ class ModernTabCanvas(QWidget):
         cur_ms = override_playhead_ms if override_playhead_ms is not None else self.playhead_ms
         # Derive history from the displayed time so a seek or repeat immediately
         # restores the original colors of notes ahead of the cursor.
-        tabs_only = not is_printing and self.playhead_mode == "highlight"
-        at_rest = tabs_only and not self._playing and cur_ms <= 0
+        highlight_played = not is_printing and self.highlights_played_tabs
+        at_rest = highlight_played and not self._playing and cur_ms <= 0
         next_change = math.inf
         items = []
         notes_list = self.project.notes
@@ -1057,7 +1065,7 @@ class ModernTabCanvas(QWidget):
             )
             if is_active:
                 next_change = min(next_change, note_end)
-            elif (is_hi or tabs_only) and ev.start_ms > cur_ms:
+            elif (is_hi or highlight_played) and ev.start_ms > cur_ms:
                 next_change = min(next_change, ev.start_ms)
 
             path = None
@@ -1077,7 +1085,7 @@ class ModernTabCanvas(QWidget):
             playable, is_hi, is_active = tab.playable, tab.highlighted, tab.active
             x, y, raw_w, _ = tab.box.getRect()
             track_opacity = self.project.track_opacities.get(ev.track_idx, 1.0)
-            if tabs_only and not at_rest and ev.start_ms <= cur_ms:
+            if highlight_played and not at_rest and ev.start_ms <= cur_ms:
                 # Keep the active outline, but use the same fill before and
                 # after release, including bends and out-of-range notes.
                 block_color = QColor(self.theme["played_tabs"])

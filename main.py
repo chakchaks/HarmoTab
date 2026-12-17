@@ -126,6 +126,7 @@ BUILTIN_TRANSLATIONS = {
         "playhead_bar": "Горизонтальний прогрес",
         "playhead_both": "Вертикальна лінія та прогрес",
         "playhead_highlight": "Лише підсвічування табів",
+        "playhead_progress_tabs": "Смуга прогресу та підсвічування табів",
         "lbl_progress_line": "Смуга прогресу",
         "progress_below": "Під номерами тактів",
         "progress_above": "Над номерами тактів",
@@ -271,6 +272,7 @@ BUILTIN_TRANSLATIONS = {
         "playhead_bar": "Horizontal progress",
         "playhead_both": "Vertical line and progress",
         "playhead_highlight": "Tab highlights only",
+        "playhead_progress_tabs": "Progress line and tab highlights",
         "lbl_progress_line": "Progress line",
         "progress_below": "Below bar numbers",
         "progress_above": "Above bar numbers",
@@ -651,7 +653,7 @@ class AppearanceSettingsDialog(QDialog):
         self.canvas.playhead_mode = self.playhead_combo.currentData()
         self.canvas.progress_position = self.progress_combo.currentData()
         self.canvas.progress_width = self.progress_spin.value()
-        show_progress = self.canvas.playhead_mode in ("bar", "both")
+        show_progress = self.canvas.shows_progress_line
         self.progress_combo.setEnabled(show_progress)
         self.progress_spin.setEnabled(show_progress)
         self.canvas.update()
