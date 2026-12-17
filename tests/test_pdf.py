@@ -153,3 +153,34 @@ class PdfTests(unittest.TestCase):
         pages = []
         self.export(lambda page, total: not pages.append((page, total)))
         self.assertEqual(pages, [(1, 1)])
+
+    def test_short_release_ends_on_page_but_next_attack_starts_new_page(self):
+        p = self.window.project
+        short = NoteEvent(0, 0, 60, 90, 7990, 0)
+        short.set_release(8000)
+        self.assertEqual(short.duration_ms, 35)
+        p.notes = [short, NoteEvent(1, 1, 65, 90, 8200, 500)]
+        pages = []
+        self.export(lambda page, total: not pages.append((page, total)))
+        self.assertEqual(pages, [(1, 1)])
+        next_note = NoteEvent(0, 0, 67, 90, 8000, 0)
+        next_note.set_release(8000)
+        p.notes = [short, next_note]
+        pages.clear()
+        canvas = self.window.canvas
+        with patch.object(canvas, "render_viewport_slice", wraps=canvas.render_viewport_slice) as draw:
+            self.export(lambda page, total: not pages.append((page, total)))
+        self.assertEqual(pages, [(1, 2), (2, 2)])
+        self.assertEqual([(x.kwargs["start_ms"], x.kwargs["end_ms"]) for x in draw.call_args_list],
+                         [(0, 8000), (8000, 10000)])
+
+    def test_print_range_includes_bends_and_notes_outside_the_screen(self):
+        from midi_engine import PitchBendPoint
+
+        canvas = self.window.canvas
+        low = NoteEvent(0, 0, 24, 90, 0, 400)
+        high = NoteEvent(0, 0, 120, 90, 0, 400)
+        low.bend_points = [PitchBendPoint(100, -12, -8192)]
+        high.bend_points = [PitchBendPoint(100, 12, 8191)]
+        canvas.project.notes = [low, high]
+        self.assertEqual(canvas._print_bounds([low, high]), (-2, 72))

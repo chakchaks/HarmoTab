@@ -16,6 +16,15 @@ if TYPE_CHECKING:
     from midi_engine import NoteEvent
 
 
+_BEND_STEPS_PER_SEMITONE = 0.58
+
+
+def _print_end(note: "NoteEvent") -> float:
+    # Playback pads very short notes to 35 ms. That padding must never
+    # create a continuation or an extra page past the actual MIDI release.
+    return min(note.release_ms, note.start_ms + note.duration_ms)
+
+
 @dataclass(slots=True)
 class _Tab:
     event: "NoteEvent"
@@ -528,7 +537,7 @@ class ModernTabCanvas(QWidget):
         box_h: float,
         row_height: float
     ) -> QPainterPath:
-        semi_to_px = row_height * 0.58
+        semi_to_px = row_height * _BEND_STEPS_PER_SEMITONE
         left = max(start_ms, ev.start_ms)
         right = min(end_ms, ev.start_ms + ev.duration_ms)
         if right <= left:
@@ -814,7 +823,9 @@ class ModernTabCanvas(QWidget):
                 break
             if ev.track_idx not in self.project.visible_tracks:
                 continue
-            if ev.start_ms + ev.duration_ms <= start_ms + 1e-6:
+            note_end = _print_end(ev) if is_printing else ev.start_ms + ev.duration_ms
+            # Keep a zero-length MIDI attack on its own page only.
+            if ev.start_ms < start_ms and note_end <= start_ms + 1e-6:
                 continue
             note_prefer_flats = self._prefer_flats_for(ev)
             s_key = (ev.note, note_prefer_flats)
@@ -827,7 +838,7 @@ class ModernTabCanvas(QWidget):
                 continue
 
             vis_start = max(ev.start_ms, start_ms)
-            vis_end = min(ev.start_ms + ev.duration_ms, end_ms)
+            vis_end = min(note_end, end_ms)
             x = left_pad + (vis_start - start_ms) * px_per_ms
             if x >= right_edge:
                 break
@@ -864,9 +875,9 @@ class ModernTabCanvas(QWidget):
             )
 
             path = None
-            if ev.bend_points:
+            if ev.bend_points and vis_end > vis_start:
                 path = self._build_bent_note_path(
-                    ev, start_ms, end_ms, left_pad, px_per_ms, y_center, box_h, row_height
+                    ev, start_ms, vis_end, left_pad, px_per_ms, y_center, box_h, row_height
                 )
                 # A continued note can already be bent at the left edge.
                 y = path.elementAt(0).y
@@ -1031,6 +1042,22 @@ class ModernTabCanvas(QWidget):
 
         painter.restore()
 
+    def _print_bounds(self, notes):
+        # Use one staff across pages, including bends and pitches outside the
+        # scrollable screen range. Reserve room for accidentals and borders.
+        low, high = math.inf, -math.inf
+        for note in notes:
+            step, _ = HarmonicaMapper.get_staff_position(note.note, self._prefer_flats_for(note))
+            low, high = min(low, step), max(high, step)
+            for point in note.bend_points:
+                if note.start_ms + point.offset_ms >= _print_end(note):
+                    break
+                bent = step + point.semitones * _BEND_STEPS_PER_SEMITONE
+                low, high = min(low, bent), max(high, bent)
+        bottom, top = math.floor(low) - 2, math.ceil(high) + 2
+        mid = (bottom + top) // 2
+        return min(bottom, mid - 6), max(top, mid + 6)
+
     def export_multipage_pdf(self, device, progress_callback=None) -> bool:
         painter = QPainter()
         if not painter.begin(device):
@@ -1046,31 +1073,26 @@ class ModernTabCanvas(QWidget):
             painter.end()
             return True
 
-        d_indices = [
-            HarmonicaMapper.get_staff_position(n.note, self._prefer_flats_for(n))[0]
-            for n in visible_notes
-        ]
-        min_d = max(self.MIN_DIATONIC, min(d_indices) - 2)
-        max_d = min(self.MAX_DIATONIC, max(d_indices) + 2)
-        if max_d - min_d < 12:
-            mid = (min_d + max_d) // 2
-            min_d = max(self.MIN_DIATONIC, mid - 6)
-            max_d = min(self.MAX_DIATONIC, mid + 6)
-
-        last_note_ms = max(n.start_ms + n.duration_ms for n in visible_notes)
-        active_measures = [m for m in self.project.measures if m.ms < last_note_ms - 1e-6]
-        if not active_measures:
-            active_measures = self.project.measures
+        min_d, max_d = self._print_bounds(visible_notes)
+        last_note_ms = max(map(_print_end, visible_notes))
+        last_attack = visible_notes[-1].start_ms
+        active_measures = [m for m in self.project.measures
+                           if m.ms <= last_attack or m.ms < last_note_ms - 1e-6]
 
         bars_per_page = 4
         total_bars = len(active_measures)
         num_pages = math.ceil(total_bars / bars_per_page)
 
-        usable_w = virtual_w - self.left_margin - 20
+        # A short final note can start right against the closing line.
+        usable_w = virtual_w - self.left_margin - 48
         content_top = 44
         content_h = virtual_h - content_top - 10
         diatonic_span = max(1, (max_d - min_d + 1))
         pdf_row_h = min(32.0, (content_h - 32) / diatonic_span)
+        staff_h = pdf_row_h * diatonic_span + 32
+        header_y = (content_h - staff_h) / 2
+        header_rect = QRectF(0, header_y, virtual_w, 34)
+        content_rect = QRectF(0, header_y + content_top, virtual_w, staff_h)
 
         for page_idx in range(num_pages):
             if progress_callback is not None:
@@ -1088,25 +1110,25 @@ class ModernTabCanvas(QWidget):
             start_ms = active_measures[start_bar_i].ms
             end_ms = active_measures[end_bar_i - 1].end_ms
 
-            slice_duration = max(500.0, end_ms - start_ms)
+            slice_duration = end_ms - start_ms
             pdf_px_per_ms = usable_w / slice_duration
 
             painter.setFont(self._make_px_font("Sans", 18, bold=True))
             painter.setPen(QPen(QColor("#1E272E")))
             first_bar_num = active_measures[start_bar_i].bar_number
             last_bar_num = active_measures[end_bar_i - 1].bar_number
+            bar_range = str(first_bar_num) if first_bar_num == last_bar_num else f"{first_bar_num}–{last_bar_num}"
             painter.drawText(
-                QRectF(0, 0, virtual_w, 34),
+                header_rect,
                 Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-                f"{self.harp_type}  |  Key: {self.harp_key}  |  {self.bar_label_prefix} {first_bar_num}–{last_bar_num}"
+                f"{self.harp_type}  |  Key: {self.harp_key}  |  {self.bar_label_prefix} {bar_range}"
             )
             painter.drawText(
-                QRectF(0, 0, virtual_w, 34),
+                header_rect,
                 Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
                 f"HarmoTab  |  {page_idx + 1} / {num_pages}"
             )
 
-            content_rect = QRectF(0, content_top, virtual_w, content_h)
             self.render_viewport_slice(
                 painter,
                 start_ms=start_ms,
@@ -1114,7 +1136,7 @@ class ModernTabCanvas(QWidget):
                 target_rect=content_rect,
                 px_per_ms=pdf_px_per_ms,
                 row_height=pdf_row_h,
-                font_px=15,
+                font_px=min(19, max(10, int(pdf_row_h * 0.7))),
                 is_printing=True,
                 diatonic_bounds=(min_d, max_d)
             )
