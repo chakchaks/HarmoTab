@@ -346,7 +346,8 @@ class ModernTabCanvas(QWidget):
             "draw_slide": QColor("#CF3F67"),
             "out_of_range": QColor("#545B66"),
             "text": QColor("#FFFFFF"),
-            "playhead": QColor("#FF4757")
+            "playhead": QColor("#FF4757"),
+            "played_tabs": QColor("#64748B")
         }
         self._tab_cache: dict[tuple[int, str, str, str, bool], dict] = {}
         self._staff_cache: dict[tuple[int, bool], tuple[int, str]] = {}
@@ -692,7 +693,7 @@ class ModernTabCanvas(QWidget):
                 id(self.project.notes), len(self.project.notes), frozenset(self.project.visible_tracks),
                 self.highlighted_track, self.tab_font_family, self.tab_font_size,
                 self.tab_height_scale, self.tab_display_mode, self.compact_holes, self.color_mode,
-                self.accidental_mode, self.harp_type, self.harp_key)
+                self.accidental_mode, self.harp_type, self.harp_key, self.playhead_mode == "highlight")
         strip = self._strip
         shift = round((start_ms - strip.start_ms) * self.px_per_ms * ratio) / ratio if strip else 0
         if (strip is None or strip.view != view or not 0 <= shift <= ahead
@@ -983,6 +984,10 @@ class ModernTabCanvas(QWidget):
         box_h = max(row_height * self.tab_height_scale, fm.height() + 3)
 
         cur_ms = override_playhead_ms if override_playhead_ms is not None else self.playhead_ms
+        # Derive history from the displayed time so a seek or repeat immediately
+        # restores the original colors of notes ahead of the cursor.
+        tabs_only = not is_printing and self.playhead_mode == "highlight"
+        at_rest = tabs_only and not self._playing and cur_ms <= 0
         next_change = math.inf
         items = []
         notes_list = self.project.notes
@@ -1046,12 +1051,13 @@ class ModernTabCanvas(QWidget):
             is_hi = is_printing or self.highlighted_track is None or ev.track_idx == self.highlighted_track
             is_active = (
                 not is_printing
+                and not at_rest
                 and is_hi
-                and ev.start_ms <= cur_ms < (ev.start_ms + ev.duration_ms)
+                and ev.start_ms <= cur_ms < note_end
             )
             if is_active:
                 next_change = min(next_change, note_end)
-            elif is_hi and ev.start_ms > cur_ms:
+            elif (is_hi or tabs_only) and ev.start_ms > cur_ms:
                 next_change = min(next_change, ev.start_ms)
 
             path = None
@@ -1070,22 +1076,32 @@ class ModernTabCanvas(QWidget):
             ev, label, action, accidental = tab.event, tab.label, tab.action, tab.accidental
             playable, is_hi, is_active = tab.playable, tab.highlighted, tab.active
             x, y, raw_w, _ = tab.box.getRect()
-            if self.color_mode == "track":
-                base_color = QColor(self.project.track_colors.get(ev.track_idx, self.theme["blow"]))
-            else:
-                base_color = QColor(self.theme.get(action, self.theme["blow"]))
-
             track_opacity = self.project.track_opacities.get(ev.track_idx, 1.0)
+            if tabs_only and not at_rest and ev.start_ms <= cur_ms:
+                # Keep the active outline, but use the same fill before and
+                # after release, including bends and out-of-range notes.
+                block_color = QColor(self.theme["played_tabs"])
+                block_color.setAlphaF(track_opacity * (1.0 if is_hi else 0.35))
+            else:
+                if self.color_mode == "track":
+                    base_color = self.project.track_colors.get(ev.track_idx, self.theme["blow"])
+                else:
+                    base_color = self.theme.get(action, self.theme["blow"])
+                block_color = QColor(base_color)
+                if not is_hi:
+                    block_color = self._dim_unselected_track_color(block_color)
+                elif not playable:
+                    block_color = self._dim_out_of_range_color(block_color, is_printing=is_printing)
+                if is_active:
+                    block_color = block_color.lighter(132)
+                opacity = 1.0 if is_hi and playable else block_color.alphaF()
+                block_color.setAlphaF(opacity * track_opacity)
 
-            if not is_printing and not is_hi:
-                block_color = self._dim_unselected_track_color(base_color)
-                block_color.setAlphaF(block_color.alphaF() * track_opacity)
+            if not is_hi:
                 border_c = block_color.darker(130)
                 border_c.setAlphaF(block_color.alphaF())
                 border_pen = QPen(border_c, 0.8)
             elif playable:
-                block_color = base_color.lighter(132) if is_active else QColor(base_color)
-                block_color.setAlphaF(track_opacity)
                 if is_active or (not is_printing and self.highlighted_track == ev.track_idx):
                     b_col = QColor("#FFFFFF")
                     b_col.setAlphaF(track_opacity)
@@ -1095,10 +1111,6 @@ class ModernTabCanvas(QWidget):
                     b_col.setAlphaF(track_opacity)
                     border_pen = QPen(b_col, 1.2)
             else:
-                block_color = self._dim_out_of_range_color(base_color, is_printing=is_printing)
-                if is_active:
-                    block_color = block_color.lighter(132)
-                block_color.setAlphaF(block_color.alphaF() * track_opacity)
                 if is_active:
                     b_col = QColor("#FFFFFF")
                     b_col.setAlphaF(track_opacity)

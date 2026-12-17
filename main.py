@@ -115,6 +115,7 @@ BUILTIN_TRANSLATIONS = {
         "theme_blow_slide": "Дія: Видих зі слайдером (+<)",
         "theme_draw_slide": "Дія: Вдих зі слайдером (-<)",
         "theme_playhead": "Курсор часу",
+        "theme_played_tabs": "Відіграні та поточні таби",
         "preset_dark": "Пресет: Темна студія",
         "preset_classic": "Пресет: Світлий класичний",
         "lbl_font": "Шрифт табів:",
@@ -259,6 +260,7 @@ BUILTIN_TRANSLATIONS = {
         "theme_blow_slide": "Action: Blow with slide (+<)",
         "theme_draw_slide": "Action: Draw with slide (-<)",
         "theme_playhead": "Playhead cursor",
+        "theme_played_tabs": "Played and current tabs",
         "preset_dark": "Preset: Dark Studio",
         "preset_classic": "Preset: Light Classic",
         "lbl_font": "Tab font:",
@@ -1484,6 +1486,7 @@ class HarmoTabApp(QMainWindow):
             ("theme_blow_slide", "blow_slide"),
             ("theme_draw_slide", "draw_slide"),
             ("theme_playhead", "playhead"),
+            ("theme_played_tabs", "played_tabs"),
         ]
         for tr_key, theme_key in color_items:
             act = QAction(self)
