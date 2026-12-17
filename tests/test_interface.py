@@ -100,6 +100,8 @@ slide=#112233
         for code in ("en", "uk") * 4:
             next(a for a in w.lang_group.actions() if a.data() == code).trigger()
             self.assertEqual(w.current_lang, code)
+            self.assertEqual(w.main_toolbar.windowTitle(), w.tr_text("main_toolbar"))
+            self.assertEqual(w.view_toolbar.windowTitle(), w.tr_text("view_toolbar"))
             self.assertEqual(len(w.findChildren(QAction)), actions)
             self.assertEqual(w.track_table.item(0, 2).toolTip(), w.tr_text("dlg_color_track"))
             self.assertEqual(w.track_table.cellWidget(0, 4).toolTip(), w.tr_text("track_gear_tip"))
@@ -134,7 +136,6 @@ slide=#112233
         self.app.processEvents()
         ctrl = Qt.KeyboardModifier.ControlModifier
         QTest.keyClick(w.canvas, Qt.Key.Key_Tab)
-        QTest.qWait(130)  # QPushButton shortcut animation.
         self.assertTrue(w.track_box.isHidden())
         QTest.keyClick(w.canvas, Qt.Key.Key_U, ctrl)
         self.assertEqual(len(w.project.transpose_history), 1)
@@ -226,3 +227,22 @@ slide=#112233
                 w.export_pdf_file()
             warning.assert_called_once()
         self.assertEqual(pdf.read_bytes(), b"original")
+
+    def test_fullscreen_and_tracks_shortcuts_survive_toolbar_overflow(self):
+        from PyQt6.QtTest import QTest
+        from main import Qt
+
+        w = self.window()
+        w.show()
+        w.activateWindow()
+        self.app.processEvents()
+        w.btn_fullscreen.hide()
+        w.btn_toggle_tracks.hide()
+        QTest.keyClick(w.canvas, Qt.Key.Key_F11)
+        self.app.processEvents()
+        self.assertTrue(w.isFullScreen())
+        QTest.keyClick(w.canvas, Qt.Key.Key_Tab)
+        self.assertTrue(w.track_box.isHidden())
+        QTest.keyClick(w.canvas, Qt.Key.Key_F11)
+        self.app.processEvents()
+        self.assertFalse(w.isFullScreen())

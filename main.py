@@ -13,7 +13,7 @@ from PyQt6.QtWidgets import (
 )
 from PyQt6.QtCore import QSignalBlocker, QIODevice, QSaveFile, Qt, QTimer, pyqtSignal, QEvent, QSettings, QByteArray, QStandardPaths, QMarginsF
 from PyQt6.QtPrintSupport import QPrinter, QPrintDialog
-from PyQt6.QtGui import QColor, QAction, QBrush, QFont, QKeySequence, QActionGroup, QPageLayout, QPageSize, QPdfWriter
+from PyQt6.QtGui import QColor, QAction, QBrush, QFont, QKeySequence, QShortcut, QActionGroup, QPageLayout, QPageSize, QPdfWriter
 from midi_engine import MidiProject, ReliableAudioEngine, GM_INSTRUMENTS
 from harmonica_models import HarmonicaMapper
 from midi_timing import RepeatRange
@@ -24,6 +24,8 @@ BUILTIN_TRANSLATIONS = {
     "uk": {
         "_lang_name": "Українська",
         "window_title": "HarmoTab",
+        "main_toolbar": "Відтворення",
+        "view_toolbar": "Вигляд",
         "btn_file": "📂 Файл",
         "btn_file_tip": "Меню файлу: Відкрити, Друк, Останні файли, Вихід",
         "pdf_replace": "Замінити наявний файл {path}?",
@@ -150,6 +152,8 @@ BUILTIN_TRANSLATIONS = {
     "en": {
         "_lang_name": "English",
         "window_title": "HarmoTab",
+        "main_toolbar": "Playback",
+        "view_toolbar": "View",
         "btn_file": "📂 File",
         "btn_file_tip": "File menu: Open, Print, Recent files, Exit",
         "pdf_replace": "Replace the existing file {path}?",
@@ -1066,7 +1070,7 @@ class HarmoTabApp(QMainWindow):
         """)
 
         # --- Верхня панель 1 ---
-        tb_main = QToolBar("Main Toolbar")
+        tb_main = self.main_toolbar = QToolBar()
         tb_main.setMovable(False)
         self.addToolBar(Qt.ToolBarArea.TopToolBarArea, tb_main)
 
@@ -1152,13 +1156,18 @@ class HarmoTabApp(QMainWindow):
         self.btn_fullscreen.setObjectName("PlayerTransportBtn")
         self.btn_fullscreen.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.btn_fullscreen.setCheckable(True)
-        self.btn_fullscreen.setShortcut(QKeySequence("F11"))
         self.btn_fullscreen.toggled.connect(self.toggle_fullscreen)
         tb_main.addWidget(self.btn_fullscreen)
 
+        # Toolbar overflow hides buttons and disables their widget shortcuts.
+        for key, button in (("Tab", self.btn_toggle_tracks), ("F11", self.btn_fullscreen)):
+            shortcut = QShortcut(QKeySequence(key), self)
+            shortcut.setAutoRepeat(False)
+            shortcut.activated.connect(button.click)
+
         # --- Верхня панель 2 ---
         self.addToolBarBreak(Qt.ToolBarArea.TopToolBarArea)
-        tb_view = QToolBar("View Toolbar")
+        tb_view = self.view_toolbar = QToolBar()
         tb_view.setMovable(False)
         self.addToolBar(Qt.ToolBarArea.TopToolBarArea, tb_view)
 
@@ -1480,6 +1489,8 @@ class HarmoTabApp(QMainWindow):
         self.current_lang = lang_code
 
         self.setWindowTitle(self.tr_text("window_title"))
+        self.main_toolbar.setWindowTitle(self.tr_text("main_toolbar"))
+        self.view_toolbar.setWindowTitle(self.tr_text("view_toolbar"))
         self.btn_file.setText(self.tr_text("btn_file"))
         self.btn_file.setToolTip(self.tr_text("btn_file_tip"))
         self._rebuild_file_menu()
@@ -1532,8 +1543,6 @@ class HarmoTabApp(QMainWindow):
             action.setChecked(action.data() == lang_code)
 
         self.btn_toggle_tracks.setText(self.tr_text("btn_tracks"))
-        # QPushButton.setText resets the mnemonic and any explicit shortcut.
-        self.btn_toggle_tracks.setShortcut(QKeySequence("Tab"))
         self.btn_toggle_tracks.setToolTip(self.tr_text("btn_tracks_tip"))
         self.btn_appearance.setText(self.tr_text("btn_appearance"))
         self.btn_appearance.setToolTip(self.tr_text("btn_appearance_tip"))
