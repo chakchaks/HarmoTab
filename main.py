@@ -52,6 +52,9 @@ BUILTIN_TRANSLATIONS = {
         "btn_play_tip": "Старт / Пауза (Пробіл)",
         "btn_stop_tip": "Стоп",
         "btn_loop_tip": "Повторювати відтворення (усього треку або виділеного фрагмента на лінійці тактів)",
+        "loop_beats": "По долях",
+        "loop_free": "Вільно",
+        "loop_mode_tip": "Виділення на лінійці тактів. Утримуйте Shift на початку виділення для іншого режиму. Права кнопка змінює найближчу межу.",
         "btn_count_in_tip": "Відрахувати один такт у темпі й розмірі точки старту",
         "btn_metronome_tip": "Метроном (відбиває долі такту)",
         "lbl_speed": "Темп: {val}%",
@@ -180,6 +183,9 @@ BUILTIN_TRANSLATIONS = {
         "btn_play_tip": "Play / Pause (Space)",
         "btn_stop_tip": "Stop",
         "btn_loop_tip": "Loop playback (entire track or selected ruler region)",
+        "loop_beats": "Snap to beat",
+        "loop_free": "Free",
+        "loop_mode_tip": "Ruler selection. Hold Shift when starting a selection to switch modes temporarily. Right-click to adjust the nearest edge.",
         "btn_count_in_tip": "Count in one bar using the tempo and meter at the start position",
         "btn_metronome_tip": "Metronome (clicks on beats)",
         "lbl_speed": "Speed: {val}%",
@@ -1114,6 +1120,12 @@ class HarmoTabApp(QMainWindow):
         self.btn_loop.setCheckable(True)
         tb_main.addWidget(self.btn_loop)
 
+        self.loop_mode_combo = QComboBox()
+        self.loop_mode_combo.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.loop_mode_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
+        self.loop_mode_combo.addItems(["", ""])
+        tb_main.addWidget(self.loop_mode_combo)
+
         self.btn_count_in = QPushButton("123")
         self.btn_count_in.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.btn_count_in.setCheckable(True)
@@ -1467,6 +1479,7 @@ class HarmoTabApp(QMainWindow):
         self.minimap.seek_requested.connect(self.on_minimap_seek)
         self.canvas.loop_changed.connect(self.minimap.update)
         self.canvas.loop_changed.connect(self._sync_repeat)
+        self.loop_mode_combo.currentIndexChanged.connect(self.on_loop_mode_changed)
         self.btn_loop.toggled.connect(self._sync_repeat)
 
         grid.addWidget(self.canvas, 0, 0)
@@ -1499,6 +1512,9 @@ class HarmoTabApp(QMainWindow):
         self.btn_play.setToolTip(self.tr_text("btn_play_tip"))
         self.btn_stop.setToolTip(self.tr_text("btn_stop_tip"))
         self.btn_loop.setToolTip(self.tr_text("btn_loop_tip"))
+        self.loop_mode_combo.setItemText(0, self.tr_text("loop_beats"))
+        self.loop_mode_combo.setItemText(1, self.tr_text("loop_free"))
+        self.loop_mode_combo.setToolTip(self.tr_text("loop_mode_tip"))
         self.btn_count_in.setToolTip(self.tr_text("btn_count_in_tip"))
         self.btn_metronome.setToolTip(self.tr_text("btn_metronome_tip"))
 
@@ -1599,6 +1615,7 @@ class HarmoTabApp(QMainWindow):
         s.setValue("zoom_y", self.slider_zoom_y.value())
         s.setValue("audio_latency_ms", int(self.audio_latency_ms))
         s.setValue("loop_enabled", self.btn_loop.isChecked())
+        s.setValue("snap_to_beats", self.canvas.snap_to_beats)
         s.setValue("count_in_enabled", self.btn_count_in.isChecked())
         s.setValue("metronome_enabled", self.btn_metronome.isChecked())
         s.setValue("tracks_visible", self.btn_toggle_tracks.isChecked())
@@ -1686,6 +1703,7 @@ class HarmoTabApp(QMainWindow):
         self.audio_latency_ms = number("audio_latency_ms", 0, -600, 600)
 
         self.btn_loop.setChecked(flag("loop_enabled", False))
+        self.loop_mode_combo.setCurrentIndex(0 if flag("snap_to_beats", True) else 1)
         self.btn_count_in.setChecked(flag("count_in_enabled", False))
         self.btn_metronome.setChecked(flag("metronome_enabled", False))
         self.btn_toggle_tracks.setChecked(flag("tracks_visible", True))
@@ -1746,6 +1764,10 @@ class HarmoTabApp(QMainWindow):
                 self.btn_fullscreen.blockSignals(True)
                 self.btn_fullscreen.setChecked(is_fs)
                 self.btn_fullscreen.blockSignals(False)
+
+    def on_loop_mode_changed(self, index):
+        self.canvas.snap_to_beats = index == 0
+        self.canvas.setFocus()
 
     def on_scroll_mode_changed(self):
         self.scroll_mode = self.scroll_mode_combo.currentData()
@@ -2102,6 +2124,9 @@ class HarmoTabApp(QMainWindow):
 
         current_ms = min(duration, visual_ms)
         self._set_cursor_ms(current_ms)
+        if self.canvas.selecting_loop:
+            # Keep the ruler under the pointer until the gesture is complete.
+            return
         vis_ms = self.canvas.get_visible_duration_ms()
 
         if self.scroll_mode == "smooth":

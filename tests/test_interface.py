@@ -57,6 +57,7 @@ slide=#112233
         self.assertEqual((w.slider_zoom_x.value(), w.canvas.row_height), (35, 22))
         self.assertEqual((w.canvas.tab_height_scale, w.audio_latency_ms), (0.8, -600))
         self.assertFalse(w.btn_count_in.isChecked())
+        self.assertTrue(w.canvas.snap_to_beats)
         self.assertTrue(w.engine.metronome_enabled)
         self.assertTrue(w.track_box.isHidden())
         self.assertEqual(w.current_lang, "en")
@@ -75,7 +76,7 @@ slide=#112233
         first.btn_loop.setChecked(True)
         first.btn_toggle_tracks.setChecked(False)
         first.acc_actions["sharps"][0].trigger()
-        for combo in (first.color_mode_combo, first.tab_display_combo, first.scroll_mode_combo):
+        for combo in (first.color_mode_combo, first.tab_display_combo, first.scroll_mode_combo, first.loop_mode_combo):
             combo.setCurrentIndex(1)
         first.close()
         first.settings.sync()
@@ -86,6 +87,10 @@ slide=#112233
                          ("action", "notes", "page"))
         self.assertEqual(w.canvas.accidental_mode, "sharps")
         self.assertTrue(w.btn_count_in.isChecked() and w.btn_loop.isChecked())
+        self.assertFalse(w.canvas.snap_to_beats)
+        self.assertEqual(w.loop_mode_combo.currentText(), "Free")
+        w.apply_language("uk")
+        self.assertEqual(w.loop_mode_combo.currentText(), "Вільно")
         self.assertTrue(w.track_box.isHidden())
         self.assertFalse(w._count_in_timer.isActive() or w.engine.is_playing())
 

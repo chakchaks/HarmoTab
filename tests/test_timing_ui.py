@@ -41,6 +41,67 @@ class TimingWindowTests(unittest.TestCase):
         w.load_midi_path(str(path))
         w.btn_count_in.setChecked(True)
 
+    def test_ruler_uses_real_beats_in_both_directions_and_on_release(self):
+        from PyQt6.QtCore import QPoint, Qt
+        from PyQt6.QtTest import QTest
+        from midi_timing import RepeatRange
+
+        w = self.window
+        c = w.canvas
+        w.btn_loop.setChecked(True)
+        c.px_per_ms = 0.1
+        left = Qt.MouseButton.LeftButton
+        normal = Qt.KeyboardModifier.NoModifier
+
+        def at(ms):
+            return QPoint(c.left_margin + round(ms * c.px_per_ms), 10)
+
+        # The second bar is 3/4 at 60 BPM. Release without a final move.
+        QTest.mousePress(c, left, normal, at(3920))
+        QTest.mouseMove(c, at(2070))
+        QTest.mouseRelease(c, left, normal, at(1080))
+        self.assertEqual(c.selected_repeat(), RepeatRange(1000, 4000))
+        self.assertEqual(w.engine.playback_position().repeat, c.selected_repeat())
+        self.assertEqual(w.engine.get_current_ms(), 1000)
+        self.assertEqual(c._loop_caption(), "2.1 → 3.1 · 1 такт")
+        # The next bar is 6/8. Adjust its edge by one eighth.
+        QTest.mouseClick(c, Qt.MouseButton.RightButton, normal, at(4440))
+        self.assertEqual(c.selected_repeat(), RepeatRange(1000, 4500))
+        self.assertEqual(c._loop_caption(), "2.1 → 3.2")
+        QTest.mouseClick(c, Qt.MouseButton.RightButton, normal, at(530))
+        self.assertEqual(w.engine.get_current_ms(), 500)
+        self.assertEqual(c.selected_repeat(), RepeatRange(500, 4500))
+        QTest.mouseDClick(c, left, normal, at(2000))
+        self.assertIsNone(c.selected_repeat())
+
+    def test_free_ruler_uses_exact_bar_pixels_and_shift_only_for_one_drag(self):
+        from PyQt6.QtCore import QPoint, Qt
+        from PyQt6.QtTest import QTest
+        from midi_timing import RepeatRange
+
+        w = self.window
+        c = w.canvas
+        c.px_per_ms = 0.1
+        c.view_start_ms = 3
+        left = Qt.MouseButton.LeftButton
+        shift = Qt.KeyboardModifier.ShiftModifier
+        normal = Qt.KeyboardModifier.NoModifier
+
+        def drag(offset, modifier):
+            QTest.mousePress(c, left, modifier, QPoint(c.left_margin + 100 + offset, 10))
+            QTest.mouseRelease(c, left, modifier, QPoint(c.left_margin + 400 + offset, 10))
+            return c.selected_repeat()
+
+        self.assertEqual(drag(1, shift), RepeatRange(1013, 4013))
+        self.assertEqual(c._loop_caption(), "0:01.013 → 0:04.013")
+        self.assertEqual(drag(1, normal), RepeatRange(1000, 4000))
+        w.loop_mode_combo.setCurrentIndex(1)
+        self.assertEqual(drag(0, normal), RepeatRange(1000, 4000))
+        self.assertEqual(drag(-1, shift), RepeatRange(1000, 4000))
+        self.assertEqual(drag(-1, normal), RepeatRange(993, 3993))
+        QTest.mouseClick(c, left, normal, QPoint(c.left_margin + 100, 80))
+        self.assertEqual(w.engine.get_current_ms(), 1003)
+
     def test_display_follows_seek_and_visual_clock(self):
         w = self.window
         self.assertIn("4/4 | 120.0 BPM", w.lbl_meta.text())
