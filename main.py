@@ -1549,29 +1549,46 @@ class HarmoTabApp(QMainWindow):
 
     def load_settings(self):
         s = self.settings
+        # INI profiles can contain either native Qt values or their text form.
+        def text(key, default=""):
+            value = s.value(key)
+            return value if isinstance(value, str) and value.strip() else default
+
+        def flag(key, default):
+            value = str(s.value(key)).strip().lower()
+            return {"true": True, "1": True, "false": False, "0": False}.get(value, default)
+
+        def number(key, default, low, high):
+            try:
+                value = int(str(s.value(key, default)))
+            except ValueError:
+                return default
+            return max(low, min(high, value))
+
         geom = s.value("geometry")
         if isinstance(geom, QByteArray):
             self.restoreGeometry(geom)
 
-        lang = s.value("language", "uk", type=str)
+        lang = text("language", "uk")
         if lang in self.translations:
             self.current_lang = lang
 
         raw_recent = s.value("recent_files", [])
+        if isinstance(raw_recent, str):
+            raw_recent = [raw_recent]
         if isinstance(raw_recent, list):
-            self.recent_files = [str(p) for p in raw_recent if p][:self.MAX_RECENT_FILES]
-        elif isinstance(raw_recent, str) and raw_recent:
-            self.recent_files = [raw_recent]
+            paths = (path for path in raw_recent if isinstance(path, str) and path.strip() and "\0" not in path)
+            self.recent_files = list(dict.fromkeys(paths))[:self.MAX_RECENT_FILES]
 
-        harp = s.value("harp_type", type=str)
+        harp = text("harp_type")
         if harp and self.harp_combo.findText(harp) >= 0:
             self.harp_combo.setCurrentText(harp)
 
-        key = s.value("harp_key", type=str)
+        key = text("harp_key")
         if key and self.key_combo.findText(key) >= 0:
             self.key_combo.setCurrentText(key)
 
-        saved_out = s.value("midi_out_device", "auto", type=str)
+        saved_out = text("midi_out_device", "auto")
         if saved_out and saved_out != "none":
             out_idx = self.midi_out_combo.findData(saved_out)
             if out_idx >= 0:
@@ -1580,55 +1597,51 @@ class HarmoTabApp(QMainWindow):
                 self.engine.set_output_device(saved_out)
                 self._populate_midi_out_combo()
 
-        sm = s.value("scroll_mode", "smooth", type=str)
+        sm = text("scroll_mode", "smooth")
         idx = self.scroll_mode_combo.findData(sm)
         if idx >= 0:
             self.scroll_mode_combo.setCurrentIndex(idx)
 
-        tdm = s.value("tab_display_mode", "holes", type=str)
+        tdm = text("tab_display_mode", "holes")
         idx = self.tab_display_combo.findData(tdm)
         if idx >= 0:
             self.tab_display_combo.setCurrentIndex(idx)
         else:
             self.tab_display_combo.setCurrentIndex(0)
 
-        cm = s.value("color_mode", "track", type=str)
+        cm = text("color_mode", "track")
         idx = self.color_mode_combo.findData(cm)
         if idx >= 0:
             self.color_mode_combo.setCurrentIndex(idx)
 
-        acc_mode = s.value("accidental_mode", "auto", type=str)
+        acc_mode = text("accidental_mode", "auto")
         if acc_mode in ("auto", "flats", "sharps"):
             self.canvas.accidental_mode = acc_mode
             if acc_mode in self.acc_actions:
                 self.acc_actions[acc_mode][0].setChecked(True)
 
-        self.canvas.tab_font_family = s.value("font_family", "JetBrains Mono", type=str)
-        self.canvas.tab_font_size = s.value("font_size", 12, type=int)
-        self.canvas.tab_height_scale = s.value("tab_height_scale", 112, type=int) / 100.0
+        self.canvas.tab_font_family = text("font_family", "JetBrains Mono")
+        self.canvas.tab_font_size = number("font_size", 12, 8, 30)
+        self.canvas.tab_height_scale = number("tab_height_scale", 112, 80, 240) / 100
+        for slider, key in ((self.slider_zoom_x, "zoom_x"), (self.slider_zoom_y, "zoom_y")):
+            slider.setValue(number(key, slider.default_value, slider.minimum(), slider.maximum()))
+        self.audio_latency_ms = number("audio_latency_ms", 0, -600, 600)
 
-        zx = s.value("zoom_x", 9, type=int)
-        zy = s.value("zoom_y", 22, type=int)
-        self.slider_zoom_x.setValue(zx)
-        self.slider_zoom_y.setValue(zy)
-        lat = s.value("audio_latency_ms", 0, type=int)
-        self.audio_latency_ms = max(-600, min(600, int(lat)))
-
-        self.btn_loop.setChecked(s.value("loop_enabled", False, type=bool))
-        self.btn_count_in.setChecked(s.value("count_in_enabled", False, type=bool))
-        self.btn_metronome.setChecked(s.value("metronome_enabled", False, type=bool))
-        self.btn_toggle_tracks.setChecked(s.value("tracks_visible", True, type=bool))
+        self.btn_loop.setChecked(flag("loop_enabled", False))
+        self.btn_count_in.setChecked(flag("count_in_enabled", False))
+        self.btn_metronome.setChecked(flag("metronome_enabled", False))
+        self.btn_toggle_tracks.setChecked(flag("tracks_visible", True))
 
         # Older profiles shared one slide color. Keep it for blows on upgrade.
         if not s.contains("theme/blow_slide"):
-            previous = QColor(s.value("theme/slide", "", type=str))
+            previous = QColor(text("theme/slide", ""))
             if previous.isValid():
                 if previous == self.canvas.theme["draw_slide"]:
                     self.canvas.theme["draw_slide"] = self.canvas.theme["blow_slide"]
                 self.canvas.theme["blow_slide"] = previous
 
         for k in list(self.canvas.theme.keys()):
-            hex_val = s.value(f"theme/{k}", type=str)
+            hex_val = text(f"theme/{k}")
             if hex_val and QColor(hex_val).isValid():
                 self.canvas.theme[k] = QColor(hex_val)
 
