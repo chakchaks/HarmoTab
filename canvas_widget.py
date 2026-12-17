@@ -6,8 +6,8 @@ from operator import attrgetter
 from typing import TYPE_CHECKING
 
 from PyQt6.QtWidgets import QWidget
-from PyQt6.QtGui import QPainter, QColor, QPen, QFont, QBrush, QFontMetrics, QGuiApplication, QPainterPath, QPixmap, QTransform
-from PyQt6.QtCore import Qt, QLineF, QPointF, QRectF, pyqtSignal, QCoreApplication
+from PyQt6.QtGui import QPainter, QColor, QPen, QFont, QBrush, QFontMetrics, QGuiApplication, QPainterPath, QPixmap, QRegion, QTransform
+from PyQt6.QtCore import Qt, QLineF, QPointF, QRect, QRectF, pyqtSignal, QCoreApplication
 from PyQt6.QtPrintSupport import QPrinter
 from harmonica_models import HarmonicaMapper
 from midi_timing import RepeatRange
@@ -63,7 +63,6 @@ class _PlaybackStrip:
     view: tuple
     start_ms: float
     playhead_ms: float
-    next_change_ms: float
     label_span: int
 
 
@@ -110,28 +109,68 @@ class _Tab:
             area.setBottom(bounds.top())
 
 
+@dataclass(slots=True)
+class _ScorePatch:
+    bounds: QRect
+    span: int
+    changed: set["NoteEvent"] | None = None
+
+    def region(self, tabs, accidental_width):
+        if self.changed is None:
+            return QRegion(self.bounds)
+
+        # A new foreground tab can uncover or displace a neighbouring label.
+        # Repaint its entire original height, including the old text position.
+        bodies = QRegion()
+        damage = QRegion()
+        for tab in tabs:
+            if tab.event not in self.changed:
+                continue
+            body = tab.path.boundingRect() if tab.path is not None else tab.box
+            bodies |= QRegion(body.toAlignedRect())
+            area = body.united(tab.box)
+            area.setRight(max(area.right(), tab.label_box.right()))
+            if tab.accidental:
+                area.setRight(max(area.right(), tab.box.left() + accidental_width))
+                area.setTop(min(area.top(), tab.box.top() - tab.box.height()))
+            damage |= QRegion(area.adjusted(-3, -3, 3, 3).toAlignedRect())
+
+        for tab in tabs:
+            if tab.event in self.changed:
+                continue
+            label = QRectF(tab.box)
+            label.setWidth(tab.label_box.width())
+            if bodies.intersects(label.toAlignedRect()):
+                damage |= QRegion(label.adjusted(-2, -2, 2, 2).toAlignedRect())
+        return damage.intersected(QRegion(self.bounds))
+
+
 def _layout_tabs(items: list[_Tab], printing: bool) -> list[_Tab]:
     # Active or selected tabs stay in front. Within each layer, upper notes
     # cover lower neighbours regardless of the order of tracks in the MIDI.
     def layer(tab):
         return tab.active, printing or tab.highlighted, -tab.box.top()
 
-    # Input is time-ordered. Retain only tabs whose fill or label can still overlap.
+    # Input is time-ordered. Test cheap numeric bounds before checking the
+    # exact shape of overlapping tabs, especially in multi-track chords.
     nearby = []
     for tab in items:
-        x = tab.box.left()
-        nearby = [other for other in nearby if other.box.right() > x or other.label_box.right() > x]
-        for other in nearby:
-            if other.box.top() == tab.box.top() and other.box.left() < x:
+        x, y, width, height = tab.box.getRect()
+        bottom = y + height
+        order = layer(tab)
+        nearby = [entry for entry in nearby if entry[0] > x]
+        for _, top, low, priority, other in nearby:
+            if y == top and other.box.left() < x:
                 if other.label_box.right() > x:
-                    # Leave the duration box untouched. Only the text has to
-                    # end before the next attack, even for overlapping notes.
+                    # Shorten only the text, never the duration.
                     other.label_box.setRight(max(other.label_box.left() + 1, x - 1))
-            elif layer(other) > layer(tab):
+            elif tab.path is None and other.path is None and (y >= low or bottom <= top):
+                continue
+            elif priority > order:
                 tab.avoid(other)
             else:
                 other.avoid(tab)
-        nearby.append(tab)
+        nearby.append((max(x + width, tab.label_box.right()), y, bottom, order, tab))
     return sorted(items, key=layer)
 
 
@@ -670,7 +709,7 @@ class ModernTabCanvas(QWidget):
         path.closeSubpath()
         return path
 
-    def _draw_score(self, painter, start_ms, end_ms, width, playhead_ms):
+    def _draw_score(self, painter, start_ms, end_ms, width, playhead_ms, patch=None):
         painter.save()
         painter.translate(0.0, -float(self.scroll_y))
         height = max(self.get_total_content_height(), self.height() + self.scroll_y)
@@ -684,19 +723,50 @@ class ModernTabCanvas(QWidget):
             row_height=self.row_height,
             font_px=int(self.tab_font_size * 1.3),
             is_printing=False,
-            override_playhead_ms=playhead_ms
+            override_playhead_ms=playhead_ms, patch=patch,
         )
         painter.restore()
         return result
 
+    def _changed_tabs(self, strip, playhead_ms):
+        """Find attacks and releases since the last painted frame."""
+        before = strip.playhead_ms
+        if playhead_ms == before:
+            return None
+        notes = self.project.notes
+        changed = set()
+        for index in range(self._get_note_search_range(before), len(notes)):
+            note = notes[index]
+            if note.start_ms > playhead_ms:
+                break
+            end = note.start_ms + note.duration_ms
+            if end <= strip.start_ms or note.track_idx not in self.project.visible_tracks:
+                continue
+            highlighted = self.highlighted_track is None or self.highlighted_track == note.track_idx
+            was_active = note.start_ms <= before < end
+            active = playhead_ms < end
+            if ((highlighted and was_active != active)
+                    or (self.highlights_played_tabs and before < note.start_ms)):
+                changed.add(note)
+        if not changed:
+            return None
+
+        left = max(strip.start_ms, min(n.start_ms for n in changed))
+        right = max(n.start_ms + n.duration_ms for n in changed)
+        span = strip.label_span
+        bounds = QRectF(self.left_margin + (left - strip.start_ms) * self.px_per_ms - span,
+                        self.scroll_y, (right - left) * self.px_per_ms + 2 * span, self.height())
+        return _ScorePatch(bounds.toAlignedRect(), span, changed)
+
     def _paint_score(self, painter, start_ms, end_ms, playhead_ms):
-        """Reuse the scrolling score until the next visible attack or release."""
+        """Reuse the scrolling score, refreshing only changed tabs and exposed edges."""
         w, h = self.width(), self.height()
         ratio = self.devicePixelRatioF()
-        ahead = 160
+        ahead = 48
+        width = w + ahead + 12  # Keep strokes clipped at the bitmap edge off-screen.
         # Limit the extra backing store to about 46 MiB even at high DPI.
         if (not self._playing or not self.project.notes
-                or (w + ahead) * h * ratio ** 2 > 12_000_000):
+                or width * h * ratio ** 2 > 12_000_000):
             self._strip = None
             self._draw_score(painter, start_ms, end_ms, w, playhead_ms)
             return
@@ -707,40 +777,61 @@ class ModernTabCanvas(QWidget):
                 self.tab_height_scale, self.tab_display_mode, self.compact_holes, self.color_mode,
                 self.accidental_mode, self.harp_type, self.harp_key, self.highlights_played_tabs)
         strip = self._strip
-        shift = round((start_ms - strip.start_ms) * self.px_per_ms * ratio) / ratio if strip else 0
-        if (strip is None or strip.view != view or not 0 <= shift <= ahead
-                or not strip.playhead_ms <= playhead_ms < strip.next_change_ms):
-            if strip is not None and strip.view == view:
-                image = strip.image
-            else:
-                image = QPixmap(math.ceil((w + ahead) * ratio), math.ceil(h * ratio))
-                if image.isNull():
-                    self._strip = None
-                    self._draw_score(painter, start_ms, end_ms, w, playhead_ms)
-                    return
-                image.setDevicePixelRatio(ratio)
-                image.fill(self.theme["bg"])
+        shift_px = round((start_ms - strip.start_ms) * self.px_per_ms * ratio) if strip else 0
+        shift = shift_px / ratio
+        # Include the next attacks beyond the bitmap in label layout, so
+        # incoming labels fit before their neighbours even on the last pixel.
+        lookahead = 10 * self.tab_font_size
+        right_ms = end_ms + (width - w + lookahead) / self.px_per_ms
+        if (strip is None or strip.view != view or not 0 <= shift < w
+                or playhead_ms < strip.playhead_ms):
+            image = QPixmap(math.ceil(width * ratio), math.ceil(h * ratio))
+            if image.isNull():
+                self._strip = None
+                self._draw_score(painter, start_ms, end_ms, w, playhead_ms)
+                return
+            image.setDevicePixelRatio(ratio)
+            image.fill(self.theme["bg"])
             target = QPainter(image)
             target.setRenderHint(QPainter.RenderHint.Antialiasing)
             try:
-                change, span = self._draw_score(target, start_ms, end_ms + ahead / self.px_per_ms,
-                                                w + ahead, playhead_ms)
+                span = self._draw_score(target, start_ms, right_ms, width + lookahead, playhead_ms)
             finally:
                 target.end()
-            strip = self._strip = _PlaybackStrip(image, view, start_ms, playhead_ms, change, span)
+            strip = self._strip = _PlaybackStrip(image, view, start_ms, playhead_ms, span)
             shift = 0
+        else:
+            patches = []
+            if shift > ahead:
+                # Scroll whole device pixels, retaining the middle of the image.
+                strip.image.scroll(-shift_px, 0, strip.image.rect())
+                strip.start_ms = start_ms
+                span = strip.label_span
+                patches.append(_ScorePatch(QRect(0, self.scroll_y, self.left_margin + span, h), span))
+                exposed = math.ceil(shift) + 12
+                patches.append(_ScorePatch(QRect(width - exposed, self.scroll_y, exposed, h), span))
+                shift = 0
+            damage = self._changed_tabs(strip, playhead_ms)
+            if damage is not None:
+                patches.append(damage)
+            strip.playhead_ms = playhead_ms
+            if patches:
+                target = QPainter(strip.image)
+                target.setRenderHint(QPainter.RenderHint.Antialiasing)
+                try:
+                    for patch in patches:
+                        strip.label_span = self._draw_score(
+                            target, strip.start_ms, right_ms - shift / self.px_per_ms,
+                            width + lookahead, playhead_ms, patch)
+                finally:
+                    target.end()
 
         painter.drawPixmap(QPointF(-shift, 0), strip.image)
         if shift:
-            # Clefs stay fixed. Notes entering from the left need their label
-            # and bend recomputed at the cut, with space to see the next attack.
+            # Clefs stay fixed. Recompute labels and bends at the left cut.
             edge = self.left_margin + strip.label_span
-            painter.save()
-            painter.setClipRect(0, 0, edge, h)
-            right = edge + strip.label_span
-            self._draw_score(painter, start_ms, start_ms + 2 * strip.label_span / self.px_per_ms,
-                             right, playhead_ms)
-            painter.restore()
+            self._draw_score(painter, start_ms, end_ms, w, playhead_ms,
+                             _ScorePatch(QRect(0, self.scroll_y, edge, h), strip.label_span))
 
     def paintEvent(self, event):
         painter = QPainter(self)
@@ -895,7 +986,8 @@ class ModernTabCanvas(QWidget):
         font_px: int,
         is_printing: bool = False,
         diatonic_bounds: tuple[int, int] | None = None,
-        override_playhead_ms: float | None = None
+        override_playhead_ms: float | None = None,
+        patch: _ScorePatch | None = None,
     ):
         bg_color = QColor("#FFFFFF") if is_printing else self.theme["bg"]
         staff_color = QColor("#2C3E50") if is_printing else self.theme["staff_line"]
@@ -905,16 +997,124 @@ class ModernTabCanvas(QWidget):
 
         painter.save()
         painter.setClipRect(target_rect, Qt.ClipOperation.IntersectClip)
-        painter.fillRect(target_rect, bg_color)
-
         origin_x = target_rect.x()
         origin_y = target_rect.y()
         left_pad = origin_x + self.left_margin
         right_edge = target_rect.right()
-
         min_d, max_d = diatonic_bounds if diatonic_bounds else (self.MIN_DIATONIC, self.MAX_DIATONIC)
         top_offset = origin_y + (26 if is_printing else max(32, int(row_height * 1.4)))
 
+        tab_font = self._make_px_font(self.tab_font_family, font_px, bold=True)
+        acc_font = self._make_px_font("Sans", max(10, int(font_px * 0.78)), bold=True)
+        fm = QFontMetrics(tab_font)
+        compact = self.compact_holes and self.tab_display_mode == "holes" and not is_printing
+        widths = self._label_widths.setdefault((self.tab_font_family, font_px, compact), {})
+        if compact:
+            glyphs = self._hole_glyphs.setdefault((self.tab_font_family, font_px), {})
+            sign_font = self._make_px_font(self.tab_font_family, round(font_px * 0.62), bold=True)
+        box_h = max(row_height * self.tab_height_scale, fm.height() + 3)
+
+        cur_ms = override_playhead_ms if override_playhead_ms is not None else self.playhead_ms
+        # Derive history from the displayed time so a seek or repeat immediately
+        # restores the original colors of notes ahead of the cursor.
+        highlight_played = not is_printing and self.highlights_played_tabs
+        at_rest = highlight_played and not self._playing and cur_ms <= 0
+        items = []
+        notes_list = self.project.notes
+        # Lay out notes on both sides of a repair, even if only a fragment
+        # of their label is visible. Keep the original time and pitch origins.
+        first_ms, last_ms = start_ms, end_ms
+        if patch is not None:
+            bounds, span = patch.bounds, patch.span
+            first_ms = max(start_ms, start_ms + (bounds.left() - left_pad - 2 * span) / px_per_ms)
+            last_ms = min(end_ms, start_ms + (bounds.right() + span - left_pad + 2) / px_per_ms)
+        start_note_idx = self._get_note_search_range(first_ms)
+        for n_i in range(start_note_idx, len(notes_list)):
+            ev = notes_list[n_i]
+            if ev.start_ms >= last_ms:
+                break
+            if ev.track_idx not in self.project.visible_tracks:
+                continue
+            note_end = _print_end(ev) if is_printing else ev.start_ms + ev.duration_ms
+            # Keep a zero-length MIDI attack on its own page only.
+            if ev.start_ms < start_ms and note_end <= start_ms + 1e-6:
+                continue
+            note_prefer_flats = self._prefer_flats_for(ev)
+            s_key = (ev.note, note_prefer_flats)
+            staff_pos = self._staff_cache.get(s_key)
+            if staff_pos is None:
+                staff_pos = HarmonicaMapper.get_staff_position(ev.note, prefer_flats=note_prefer_flats)
+                self._staff_cache[s_key] = staff_pos
+            d_idx, accidental = staff_pos
+            if not (min_d <= d_idx <= max_d):
+                continue
+
+            vis_start = max(ev.start_ms, start_ms)
+            vis_end = min(note_end, end_ms)
+            x = left_pad + (vis_start - start_ms) * px_per_ms
+            if x >= right_edge:
+                break
+            y_center = (max_d - d_idx) * row_height + top_offset + row_height / 2
+            y = y_center - box_h / 2
+
+            if patch is not None and not ev.bend_points:
+                if y > bounds.bottom() + box_h * 2 or y + 2 * box_h < bounds.top():
+                    continue
+                if (note_end <= first_ms or
+                        x + max(span, (vis_end - vis_start) * px_per_ms) < bounds.left() - span):
+                    continue
+
+            t_key = (ev.note, self.harp_type, self.harp_key, self.tab_display_mode, note_prefer_flats)
+            tab_info = self._tab_cache.get(t_key)
+            if tab_info is None:
+                tab_info = HarmonicaMapper.get_tab(
+                    ev.note, self.harp_type, self.harp_key, self.tab_display_mode, prefer_flats=note_prefer_flats
+                )
+                self._tab_cache[t_key] = tab_info
+            label = tab_info["label"]
+            playable = tab_info["playable"]
+            action = tab_info["action"]
+
+            # The path shows the bend. The label always describes the attack.
+            if ev.bend_points and self.color_mode == "action" and action in ("blow", "draw"):
+                peak_bp = max(ev.bend_points, key=lambda b: abs(b.semitones))
+                semi_delta = int(round(peak_bp.semitones))
+                if semi_delta != 0:
+                    action = "draw_bend" if semi_delta < 0 else "blow_bend"
+
+            if label not in widths:
+                if compact and playable and label.startswith(("+", "-")):
+                    glyphs[label] = _CompactHole.create(label, tab_font, sign_font)
+                    widths[label] = math.ceil(glyphs[label].width)
+                else:
+                    widths[label] = fm.horizontalAdvance(label)
+            min_label_w = widths[label] + 6
+            dur_w = (vis_end - vis_start) * px_per_ms
+            raw_w = max(4.0, dur_w)
+
+            is_hi = is_printing or self.highlighted_track is None or ev.track_idx == self.highlighted_track
+            is_active = (
+                not is_printing
+                and not at_rest
+                and is_hi
+                and ev.start_ms <= cur_ms < note_end
+            )
+            path = None
+            if ev.bend_points and vis_end > vis_start:
+                path = self._build_bent_note_path(
+                    ev, start_ms, vis_end, left_pad, px_per_ms, y_center, box_h, row_height
+                )
+                # A continued note can already be bent at the left edge.
+                y = path.elementAt(0).y
+            items.append(_Tab(ev, QRectF(x, y, raw_w, box_h), QRectF(x, y, min_label_w, box_h),
+                              label, action, accidental, playable, is_hi, is_active, path))
+
+        ordered = _layout_tabs(items, is_printing)
+        if patch is not None:
+            region = patch.region(items, QFontMetrics(acc_font).maxWidth())
+            painter.setClipRegion(region, Qt.ClipOperation.IntersectClip)
+
+        painter.fillRect(target_rect, bg_color)
         for d_idx in range(min_d, max_d + 1):
             y_center = (max_d - d_idx) * row_height + top_offset + row_height / 2
 
@@ -944,6 +1144,11 @@ class ModernTabCanvas(QWidget):
         moving = self._playing and not is_printing
 
         for m in self._visible_measures(start_ms, end_ms):
+            if patch is not None:
+                if left_pad + (m.end_ms - start_ms) * px_per_ms < bounds.left() - 3:
+                    continue
+                if left_pad + (m.ms - start_ms) * px_per_ms > bounds.right() + 3:
+                    break
             bx = left_pad + (m.ms - start_ms) * px_per_ms
             bx_px = int(round(bx))
 
@@ -985,109 +1190,17 @@ class ModernTabCanvas(QWidget):
                     else:
                         painter.drawLine(int(round(sub_x)), int(origin_y + 22), int(round(sub_x)), int(target_rect.bottom()))
 
-        tab_font = self._make_px_font(self.tab_font_family, font_px, bold=True)
-        acc_font = self._make_px_font("Sans", max(10, int(font_px * 0.78)), bold=True)
-        fm = QFontMetrics(tab_font)
-        compact = self.compact_holes and self.tab_display_mode == "holes" and not is_printing
-        widths = self._label_widths.setdefault((self.tab_font_family, font_px, compact), {})
-        if compact:
-            glyphs = self._hole_glyphs.setdefault((self.tab_font_family, font_px), {})
-            sign_font = self._make_px_font(self.tab_font_family, round(font_px * 0.62), bold=True)
-        box_h = max(row_height * self.tab_height_scale, fm.height() + 3)
-
-        cur_ms = override_playhead_ms if override_playhead_ms is not None else self.playhead_ms
-        # Derive history from the displayed time so a seek or repeat immediately
-        # restores the original colors of notes ahead of the cursor.
-        highlight_played = not is_printing and self.highlights_played_tabs
-        at_rest = highlight_played and not self._playing and cur_ms <= 0
-        next_change = math.inf
-        items = []
-        notes_list = self.project.notes
-        start_note_idx = self._get_note_search_range(start_ms)
-        for n_i in range(start_note_idx, len(notes_list)):
-            ev = notes_list[n_i]
-            if ev.start_ms >= end_ms:
-                break
-            if ev.track_idx not in self.project.visible_tracks:
-                continue
-            note_end = _print_end(ev) if is_printing else ev.start_ms + ev.duration_ms
-            # Keep a zero-length MIDI attack on its own page only.
-            if ev.start_ms < start_ms and note_end <= start_ms + 1e-6:
-                continue
-            note_prefer_flats = self._prefer_flats_for(ev)
-            s_key = (ev.note, note_prefer_flats)
-            staff_pos = self._staff_cache.get(s_key)
-            if staff_pos is None:
-                staff_pos = HarmonicaMapper.get_staff_position(ev.note, prefer_flats=note_prefer_flats)
-                self._staff_cache[s_key] = staff_pos
-            d_idx, accidental = staff_pos
-            if not (min_d <= d_idx <= max_d):
-                continue
-
-            vis_start = max(ev.start_ms, start_ms)
-            vis_end = min(note_end, end_ms)
-            x = left_pad + (vis_start - start_ms) * px_per_ms
-            if x >= right_edge:
-                break
-            y_center = (max_d - d_idx) * row_height + top_offset + row_height / 2
-            y = y_center - box_h / 2
-
-            t_key = (ev.note, self.harp_type, self.harp_key, self.tab_display_mode, note_prefer_flats)
-            tab_info = self._tab_cache.get(t_key)
-            if tab_info is None:
-                tab_info = HarmonicaMapper.get_tab(
-                    ev.note, self.harp_type, self.harp_key, self.tab_display_mode, prefer_flats=note_prefer_flats
-                )
-                self._tab_cache[t_key] = tab_info
-            label = tab_info["label"]
-            playable = tab_info["playable"]
-            action = tab_info["action"]
-
-            # The path shows the bend. The label always describes the attack.
-            if ev.bend_points and self.color_mode == "action" and action in ("blow", "draw"):
-                peak_bp = max(ev.bend_points, key=lambda b: abs(b.semitones))
-                semi_delta = int(round(peak_bp.semitones))
-                if semi_delta != 0:
-                    action = "draw_bend" if semi_delta < 0 else "blow_bend"
-
-            if label not in widths:
-                if compact and playable and label.startswith(("+", "-")):
-                    glyphs[label] = _CompactHole.create(label, tab_font, sign_font)
-                    widths[label] = math.ceil(glyphs[label].width)
-                else:
-                    widths[label] = fm.horizontalAdvance(label)
-            min_label_w = widths[label] + 6
-            dur_w = (vis_end - vis_start) * px_per_ms
-            raw_w = max(4.0, dur_w)
-
-            is_hi = is_printing or self.highlighted_track is None or ev.track_idx == self.highlighted_track
-            is_active = (
-                not is_printing
-                and not at_rest
-                and is_hi
-                and ev.start_ms <= cur_ms < note_end
-            )
-            if is_active:
-                next_change = min(next_change, note_end)
-            elif (is_hi or highlight_played) and ev.start_ms > cur_ms:
-                next_change = min(next_change, ev.start_ms)
-
-            path = None
-            if ev.bend_points and vis_end > vis_start:
-                path = self._build_bent_note_path(
-                    ev, start_ms, vis_end, left_pad, px_per_ms, y_center, box_h, row_height
-                )
-                # A continued note can already be bent at the left edge.
-                y = path.elementAt(0).y
-            items.append(_Tab(ev, QRectF(x, y, raw_w, box_h), QRectF(x, y, min_label_w, box_h),
-                              label, action, accidental, playable, is_hi, is_active, path))
-
         painter.setFont(tab_font)
 
-        for tab in _layout_tabs(items, is_printing):
+        for tab in ordered:
             ev, label, action, accidental = tab.event, tab.label, tab.action, tab.accidental
             playable, is_hi, is_active = tab.playable, tab.highlighted, tab.active
             x, y, raw_w, _ = tab.box.getRect()
+            if patch is not None:
+                area = tab.path.boundingRect() if tab.path is not None else tab.box
+                area = area.united(tab.label_box).adjusted(-3, -box_h, 3, 3)
+                if not region.intersects(area.toAlignedRect()):
+                    continue
             track_opacity = self.project.track_opacities.get(ev.track_idx, 1.0)
             if highlight_played and not at_rest and ev.start_ms <= cur_ms:
                 # Keep the active outline, but use the same fill before and
@@ -1244,6 +1357,10 @@ class ModernTabCanvas(QWidget):
             if shrink_label or condense:
                 painter.setFont(tab_font)
 
+        if patch is not None and bounds.left() > left_pad:
+            painter.restore()
+            return max(widths.values(), default=0) + 12
+
         painter.fillRect(QRectF(origin_x, origin_y, self.left_margin - 8, target_rect.height()), bg_color)
         octave_font = self._make_px_font("Sans", 12 if is_printing else max(10, int(row_height * 0.52)), bold=True)
         painter.setFont(octave_font)
@@ -1274,7 +1391,7 @@ class ModernTabCanvas(QWidget):
                 painter.drawText(int(x), int(y + clef_px * baseline), glyph)
 
         painter.restore()
-        return next_change, max(widths.values(), default=0) + 12
+        return max(widths.values(), default=0) + 12
 
     def _print_bounds(self, notes):
         # Use one staff across pages, including bends and pitches outside the
