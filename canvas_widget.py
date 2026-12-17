@@ -6,7 +6,7 @@ from operator import attrgetter
 from typing import TYPE_CHECKING
 
 from PyQt6.QtWidgets import QWidget
-from PyQt6.QtGui import QPainter, QColor, QPen, QFont, QBrush, QFontMetrics, QPainterPath, QPixmap, QTransform
+from PyQt6.QtGui import QPainter, QColor, QPen, QFont, QBrush, QFontMetrics, QGuiApplication, QPainterPath, QPixmap, QTransform
 from PyQt6.QtCore import Qt, QLineF, QPointF, QRectF, pyqtSignal, QCoreApplication
 from PyQt6.QtPrintSupport import QPrinter
 from harmonica_models import HarmonicaMapper
@@ -593,6 +593,10 @@ class ModernTabCanvas(QWidget):
             f.setStyleHint(QFont.StyleHint.Serif)
         else:
             f.setStyleHint(QFont.StyleHint.SansSerif)
+        # X11 can rasterize the same glyph differently on the cached pixmap
+        # and the repainted left edge. Keep both on grayscale antialiasing.
+        if QGuiApplication.platformName() == "xcb":
+            f.setStyleStrategy(QFont.StyleStrategy.NoSubpixelAntialias)
         f.setPixelSize(px_size)
         if bold:
             f.setBold(True)
