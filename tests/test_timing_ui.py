@@ -74,6 +74,46 @@ class TimingWindowTests(unittest.TestCase):
         QTest.mouseDClick(c, left, normal, at(2000))
         self.assertIsNone(c.selected_repeat())
 
+    def test_fractional_bar_lines_repeat_hidden_drums_without_the_next_downbeat(self):
+        from PyQt6.QtCore import QPoint, Qt
+        from PyQt6.QtTest import QTest
+
+        # 69 BPM, 120 PPQ. Both bar lines land between screen pixels.
+        mid = mido.MidiFile(ticks_per_beat=120)
+        track = mid.add_track()
+        track.append(mido.MetaMessage("set_tempo", tempo=869565))
+        for note, delta in ((36, 480), (38, 90), (49, 330)):
+            track.append(mido.Message("note_on", channel=9, note=note, time=delta))
+            track.append(mido.Message("note_off", channel=9, note=note, time=30))
+        w = self.window
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "beats.mid"
+            mid.save(path)
+            w.load_midi_path(str(path))
+        w.project.visible_tracks.clear()
+        w.btn_loop.setChecked(True)
+        w.btn_count_in.setChecked(False)
+        c = w.canvas
+        c.px_per_ms = 0.13
+        e = w.engine
+        e._outport = Mock()
+        for mode, offset in ((0, 2), (1, 0)):
+            c.view_start_ms = 3
+            w.loop_mode_combo.setCurrentIndex(mode)
+            QTest.mousePress(c, Qt.MouseButton.LeftButton, pos=QPoint(c.left_margin + 452 + offset, 8))
+            QTest.mouseRelease(c, Qt.MouseButton.LeftButton, pos=QPoint(c.left_margin + 904 + offset, 8))
+            self.assertEqual(c._loop_caption(), "2.1 → 3.1 · 1 такт")
+            e._outport.send.reset_mock()
+            with patch("midi_engine.time.perf_counter", return_value=0.) as clock:
+                w.toggle_play()
+                for ms in (0, 870, 3479, 4348, 6957, 7827):
+                    clock.return_value = ms / 1000
+                    e._advance_locked(e._transport_position_locked())
+                w.toggle_play()
+            messages = [sent.args[0] for sent in e._outport.send.call_args_list]
+            self.assertEqual([m.note for m in messages if m.type == "note_on"], [36, 38] * 3)
+            self.assertFalse(e._voices)
+
     def test_live_selection_is_installed_before_the_first_audio_tick(self):
         from PyQt6.QtCore import QPoint, Qt
         from PyQt6.QtTest import QTest
