@@ -2,6 +2,18 @@
 
 Кросплатформенний редактор та плеєр табулатур для губної гармоніки (Linux, Windows, macOS) на базі Python 3 та PyQt6.
 
+## Запуск готової програми
+
+На [сторінці релізів](https://github.com/chakchaks/HarmoTab/releases/latest) завантажте архів для своєї системи й розпакуйте його в окрему папку. Python, FluidSynth і звуковий банк FluidR3 GM входять до збірки.
+
+| Система | Архів | Запуск |
+|---|---|---|
+| Windows x64 | `HarmoTab-Windows-x64.zip` | Відкрийте `HarmoTab.exe`. |
+| macOS на Apple Silicon | `HarmoTab-macOS-arm64.zip` | Відкрийте `HarmoTab.app`. |
+| Linux x64 | `HarmoTab-Linux-x64.tar.gz` | У розпакованій папці виконайте `./HarmoTab`. |
+
+Windows і macOS можуть показати попередження про невідомого видавця. Збірку Linux перевіряємо на Ubuntu 24.04 з X11. Для Qt на мінімальній системі можуть знадобитися пакети `libxcb-cursor0` та `libxkbcommon-x11-0`.
+
 ## Структура проєкту
 
 * `main.py` — головне вікно, меню файлу з історією 10 останніх треків, панель керування, зумування по X/Y, налаштування вигляду та перекладів.
@@ -74,6 +86,8 @@
 
 ## Локальна збірка
 
+Для збірки з репозиторію потрібні Python 3.12 і Git LFS. Виконайте `git lfs pull`, щоб отримати SoundFont. У Linux встановіть `libfluidsynth3`, на macOS виконайте `brew install fluid-synth`. У Windows x64 сценарій завантажить DLL FluidSynth і перевірить SHA-256.
+
 * **Linux / macOS:**
   ```bash
   chmod +x build_linux_mac.sh
@@ -81,6 +95,8 @@
   ```
 * **Windows:**
   Запустіть `build_windows.bat` подвійним кліком або в терміналі.
+
+Готова програма з’явиться в `dist/`. Команда `python release/package_app.py` створює там архів для поширення. Для перевірки запустіть розпаковану програму з параметрами `--self-test report.json` у папці, де ще немає такого звіту.
 
 ## Друк і PDF
 

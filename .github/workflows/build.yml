@@ -2,91 +2,104 @@ name: Build HarmoTab Cross-Platform
 
 on:
   push:
-    branches: [ main, master ]
-    tags: [ 'v*' ]
+    branches: [main, master]
+    tags: ['v*']
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   build:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: ubuntu-latest
-            artifact_name: HarmoTab-Linux-x64
-            sep: ":"
-            bin_name: HarmoTab
-          - os: windows-latest
-            artifact_name: HarmoTab-Windows-x64
-            sep: ";"
-            bin_name: HarmoTab.exe
-          - os: macos-latest
-            artifact_name: HarmoTab-macOS
-            sep: ":"
-            bin_name: HarmoTab.app
-
+        os: [ubuntu-24.04, windows-latest, macos-15]
     runs-on: ${{ matrix.os }}
-
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           lfs: true
-
-      - name: Set up Python 3.11
-        uses: actions/setup-python@v5
+          persist-credentials: false
+      - uses: actions/setup-python@v6
         with:
-          python-version: '3.11'
+          python-version: '3.12'
 
-      - name: Install system FluidSynth library (Linux/macOS/Windows)
+      - name: Install native build dependencies
         run: |
-          if [ "$RUNNER_OS" == "Linux" ]; then
-            sudo apt-get update
-            sudo apt-get install -y libfluidsynth3 fluid-soundfont-gm libasound2-dev
-            mkdir -p assets
-            if [ ! -f assets/FluidR3_GM.sf2 ]; then
-              cp /usr/share/sounds/sf2/FluidR3_GM.sf2 assets/ || true
-            fi
-          elif [ "$RUNNER_OS" == "macOS" ]; then
-            brew install fluid-synth
-          elif [ "$RUNNER_OS" == "Windows" ]; then
-            curl -fL -o fluidsynth.zip https://github.com/FluidSynth/fluidsynth/releases/download/v2.3.6/fluidsynth-2.3.6-win10-x64.zip
-            python -c "import zipfile; zipfile.ZipFile('fluidsynth.zip').extractall('fluidsynth_win')"
-            mkdir -p assets/fluidsynth_bin
-            cp fluidsynth_win/bin/*.dll assets/fluidsynth_bin/
-          fi
-        shell: bash
+          case "$RUNNER_OS" in
+            Linux)
+              sudo apt-get update
+              sudo apt-get install -y libfluidsynth3 libasound2-dev libxcb-cursor0 libxkbcommon-x11-0 xvfb xauth
+              ;;
+            macOS) brew install fluid-synth ;;
+            # build_release.py fetches and checks the Windows DLL archive.
+          esac
+          python -m pip install -r requirements.txt
 
-      - name: Install Python dependencies
+      - name: Run regression tests with native Qt
         run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt
-          if [ "$RUNNER_OS" == "Windows" ]; then
-            pip install python-rtmidi
-          fi
-        shell: bash
+          case "$RUNNER_OS" in
+            Linux) QT_QPA_PLATFORM=xcb xvfb-run -a python -m unittest discover -s tests ;;
+            macOS) QT_QPA_PLATFORM=cocoa python -m unittest discover -s tests ;;
+            Windows) QT_QPA_PLATFORM=windows python -m unittest discover -s tests ;;
+          esac
 
-      - name: Run MIDI regression tests
-        run: python -m unittest discover -s tests -v
-
-      - name: Build binary with PyInstaller
+      - name: Build and archive the desktop app
         run: |
-          mkdir -p assets
-          ARGS=(
-            --noconfirm
-            --onefile
-            --windowed
-            --add-data "assets${{ matrix.sep }}assets"
-            --name "HarmoTab"
-          )
-          if [ "$RUNNER_OS" == "Windows" ]; then
-            ARGS+=(--add-binary "assets/fluidsynth_bin/*.dll;.")
-          fi
-          pyinstaller "${ARGS[@]}" main.py
-        shell: bash
+          python build_release.py
+          python release/package_app.py
 
-      - name: Upload Release Artifact
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
-          name: ${{ matrix.artifact_name }}
-          path: dist/${{ matrix.bin_name }}
+          name: HarmoTab-${{ matrix.os }}
+          path: dist/HarmoTab-*
+          compression-level: 0
+          if-no-files-found: error
+
+  verify:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    # Deliberately no checkout, Python setup or FluidSynth installation here.
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: HarmoTab-${{ matrix.os }}
+
+      - name: Run the distributed app on a fresh runner
+        shell: bash
+        run: |
+          case "$RUNNER_OS" in
+            Linux)
+              sudo apt-get update
+              sudo apt-get install -y libxcb-cursor0 libxkbcommon-x11-0 xvfb xauth
+              tar -xzf HarmoTab-Linux-x64.tar.gz
+              command=(xvfb-run -a ./HarmoTab)
+              display=xcb
+              ;;
+            Windows)
+              7z x HarmoTab-Windows-x64.zip
+              command=(./HarmoTab.exe)
+              display=windows
+              ;;
+            macOS)
+              ditto -x -k HarmoTab-macOS-arm64.zip .
+              command=(./HarmoTab.app/Contents/MacOS/HarmoTab)
+              display=cocoa
+              ;;
+          esac
+          trap 'if [[ -f report.json ]]; then cat report.json; fi' EXIT
+          QT_QPA_PLATFORM="$display" "${command[@]}" --self-test report.json
+          jq -e --arg display "$display" '
+            .ok and .frozen and .display == $display and .midi == "mido.backends.rtmidi"
+            and .soundfont == "FluidR3_GM.sf2" and .pdf_bytes > 0' report.json
+          cat report.json >> "$GITHUB_STEP_SUMMARY"
