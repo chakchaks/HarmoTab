@@ -138,3 +138,40 @@ class CanvasTests(unittest.TestCase):
                 painter.end()
             self.assertTrue(all(image.pixel(x, y) == margin.rgb()
                                 for x in range(300, 360) for y in range(240)))
+
+    def test_visible_index_keeps_sustained_notes_then_skips_the_finished_group(self):
+        c = self.canvas
+        p = c.project
+        p.notes = [NoteEvent(0, 0, 60, 90, 0, 2000), NoteEvent(0, 0, 64, 90, 0, 500),
+                   NoteEvent(0, 0, 67, 90, 1000, 1500), NoteEvent(0, 0, 72, 90, 2500, 500)]
+        self.assertEqual([c._get_note_search_range(t) for t in (1999, 2000, 2500, 3000, 0)],
+                         [0, 2, 3, 4, 0])
+        self.assertCountEqual([s for s, _ in self.render(start=2000, end=2500).labels], ["+3"])
+        p.notes = [NoteEvent(0, 0, 60, 90, i * 100, 100) for i in range(4)]
+        self.assertEqual(c._get_note_search_range(2000), 4)
+        p.notes.append(NoteEvent(0, 0, 67, 90, 1000, 2000))
+        self.assertEqual(c._get_note_search_range(2000), 4)
+        p.notes[0].duration_ms = 3000
+        c.invalidate_cache()
+        self.assertEqual(c._get_note_search_range(2000), 0)
+
+    def test_cached_labels_follow_model_key_and_spelling(self):
+        c = self.canvas
+        c.project.notes = [NoteEvent(0, 0, 61, 90, 0, 800)]
+
+        def label():
+            return self.render().labels[0][0]
+
+        self.assertEqual(label(), "+<1")
+        c.harp_key = "Db"
+        self.assertEqual(label(), "+1")
+        c.harp_key = "C"
+        c.harp_type = "Richter Diatonic (10 holes)"
+        self.assertEqual(label(), "-1'")
+        c.tab_display_mode = "notes"
+        c.accidental_mode = "sharps"
+        self.assertEqual(label(), "C#4")
+        c.accidental_mode = "flats"
+        self.assertEqual(label(), "Db4")
+        c.accidental_mode = "sharps"
+        self.assertEqual(label(), "C#4")

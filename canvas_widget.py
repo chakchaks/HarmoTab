@@ -1,7 +1,10 @@
 import math
 import bisect
+from array import array
 from dataclasses import dataclass
+from operator import attrgetter
 from typing import TYPE_CHECKING
+
 from PyQt6.QtWidgets import QWidget
 from PyQt6.QtGui import QPainter, QColor, QPen, QFont, QBrush, QFontMetrics, QPageLayout, QPageSize, QPainterPath
 from PyQt6.QtCore import Qt, QRectF, pyqtSignal, QMarginsF, QCoreApplication
@@ -288,24 +291,35 @@ class ModernTabCanvas(QWidget):
         self._staff_cache: dict[tuple[int, bool], tuple[int, str]] = {}
         self._font_cache: dict[tuple[str, int, bool], QFont] = {}
         self._notes_ref = None
-        self._notes_len = -1
-        self._note_starts: list[float] = []
-        self._max_note_dur_ms = 2000.0
+        self._latest_ends = array("d")
 
     def invalidate_cache(self):
         self._tab_cache.clear()
         self._staff_cache.clear()
+        self._font_cache.clear()
         self._notes_ref = None
         self.update()
 
     def _get_note_search_range(self, start_ms: float) -> int:
         notes = self.project.notes
-        if notes is not self._notes_ref or len(notes) != self._notes_len:
+        if notes is not self._notes_ref or len(notes) != len(self._latest_ends):
+            # End times are not sorted in a chord. Their running maximum is.
+            # Once a long note ends, later frames can skip the whole old prefix.
+            latest = 0.0
+            ends = array("d")
+            for note in notes:
+                latest = max(latest, note.start_ms + note.duration_ms)
+                ends.append(latest)
+            self._latest_ends = ends
             self._notes_ref = notes
-            self._notes_len = len(notes)
-            self._note_starts = [ev.start_ms for ev in notes]
-            self._max_note_dur_ms = max((ev.duration_ms for ev in notes), default=2000.0)
-        return bisect.bisect_left(self._note_starts, max(0.0, start_ms - self._max_note_dur_ms))
+        return bisect.bisect_right(self._latest_ends, start_ms + 1e-6)
+
+    def _visible_measures(self, start_ms: float, end_ms: float):
+        bars = self.project.measures
+        first = bisect.bisect_right(bars, start_ms, key=attrgetter("end_ms"))
+        # Include the closing line at end_ms, even on an exact page boundary.
+        last = bisect.bisect_right(bars, end_ms, lo=first, key=attrgetter("ms"))
+        return bars[first:last]
 
     def set_highlighted_track(self, track_idx: int | None):
         self.highlighted_track = track_idx
@@ -422,8 +436,11 @@ class ModernTabCanvas(QWidget):
                     self.loop_changed.emit()
                     self.update()
 
-    @staticmethod
-    def _make_px_font(family: str, px_size: int, bold: bool = False) -> QFont:
+    def _make_px_font(self, family: str, px_size: int, bold: bool = False) -> QFont:
+        px_size = max(7, int(px_size))
+        key = (family, px_size, bold)
+        if key in self._font_cache:
+            return self._font_cache[key]
         f = QFont(family)
         if family in ("JetBrains Mono", "Monospace"):
             f.setStyleHint(QFont.StyleHint.Monospace)
@@ -431,9 +448,10 @@ class ModernTabCanvas(QWidget):
             f.setStyleHint(QFont.StyleHint.Serif)
         else:
             f.setStyleHint(QFont.StyleHint.SansSerif)
-        f.setPixelSize(max(7, int(px_size)))
+        f.setPixelSize(px_size)
         if bold:
             f.setBold(True)
+        self._font_cache[key] = f
         return f
 
     @staticmethod
@@ -583,12 +601,7 @@ class ModernTabCanvas(QWidget):
             f"{self.bar_label_prefix} {num}/{denom}"
         )
 
-        for m in self.project.measures:
-            if m.end_ms < start_ms:
-                continue
-            if m.ms > end_ms:
-                break
-
+        for m in self._visible_measures(start_ms, end_ms):
             bx = self.left_margin + (m.ms - start_ms) * self.px_per_ms
             bx_px = int(round(bx))
 
@@ -684,12 +697,7 @@ class ModernTabCanvas(QWidget):
         mid_beat_color = QColor(bar_color)
         mid_beat_color.setAlpha(155 if not is_printing else 160)
 
-        for m in self.project.measures:
-            if m.end_ms < start_ms - 10:
-                continue
-            if m.ms > end_ms:
-                break
-
+        for m in self._visible_measures(start_ms, end_ms):
             bx = left_pad + (m.ms - start_ms) * px_per_ms
             bx_px = int(round(bx))
 
