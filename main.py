@@ -780,9 +780,6 @@ class HarmoTabApp(QMainWindow):
             self.lbl_meta.setText(self.tr_text("lbl_meta_empty"))
 
     def eventFilter(self, obj, event):
-        if QApplication.activeModalWidget() is not None:
-            return super().eventFilter(obj, event)
-
         etype = event.type()
         if etype == QEvent.Type.MouseButtonPress and obj in (self.canvas, self.minimap, self.karaoke_bar):
             fw = QApplication.focusWidget()
@@ -790,37 +787,31 @@ class HarmoTabApp(QMainWindow):
                 fw.clearFocus()
             self.canvas.setFocus()
 
-        if etype in (QEvent.Type.ShortcutOverride, QEvent.Type.KeyPress):
-            key = event.key()
-            if key == Qt.Key.Key_Space:
-                fw = QApplication.focusWidget()
-                if fw is not None and fw is not self.canvas:
-                    fw.clearFocus()
-                    self.canvas.setFocus()
-                if etype == QEvent.Type.ShortcutOverride:
-                    event.accept()
-                    return True
-                if not event.isAutoRepeat():
-                    self.toggle_play()
-                return True
+        if etype not in (QEvent.Type.ShortcutOverride, QEvent.Type.KeyPress):
+            return super().eventFilter(obj, event)
+        if (not isinstance(obj, QWidget) or obj.window() is not self
+                or QApplication.activeModalWidget() or QApplication.activePopupWidget()):
+            return super().eventFilter(obj, event)
 
-            if key in (Qt.Key.Key_Left, Qt.Key.Key_Right):
-                if (not self.engine.is_playing()) or (self.scroll_mode == "off"):
-                    fw = QApplication.focusWidget()
-                    if fw is not None and fw is not self.canvas:
-                        fw.clearFocus()
-                        self.canvas.setFocus()
-                    if etype == QEvent.Type.ShortcutOverride:
-                        event.accept()
-                        return True
-                    vis_ms = self.canvas.get_visible_duration_ms()
-                    step_ratio = 0.45 if (event.modifiers() & Qt.KeyboardModifier.ShiftModifier) else 0.14
-                    delta_ms = vis_ms * step_ratio * (-1.0 if key == Qt.Key.Key_Left else 1.0)
-                    self.canvas.set_view_start_ms(self.canvas.view_start_ms + delta_ms)
-                    self._sync_scrollbars()
-                    return True
-
-        return super().eventFilter(obj, event)
+        key, mods = event.key(), event.modifiers()
+        play = key == Qt.Key.Key_Space and mods == Qt.KeyboardModifier.NoModifier
+        scroll = (key in (Qt.Key.Key_Left, Qt.Key.Key_Right)
+                  and mods in (Qt.KeyboardModifier.NoModifier, Qt.KeyboardModifier.ShiftModifier)
+                  and (not self.engine.is_playing() or self.scroll_mode == "off"))
+        if not (play or scroll):
+            return super().eventFilter(obj, event)
+        event.accept()
+        if etype == QEvent.Type.ShortcutOverride:
+            return True
+        self.canvas.setFocus()
+        if play:
+            if not event.isAutoRepeat():
+                self.toggle_play()
+        else:
+            step = 0.45 if mods == Qt.KeyboardModifier.ShiftModifier else 0.14
+            delta = self.canvas.get_visible_duration_ms() * step
+            self.canvas.set_view_start_ms(self.canvas.view_start_ms + (delta if key == Qt.Key.Key_Right else -delta))
+        return True
 
     def _init_viewport_position(self):
         self._sync_scrollbars()
@@ -1102,6 +1093,7 @@ class HarmoTabApp(QMainWindow):
         self.btn_count_in = QPushButton("123")
         self.btn_count_in.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.btn_count_in.setCheckable(True)
+        self.btn_count_in.toggled.connect(self._on_count_in_toggled)
         self.btn_count_in.setFixedWidth(38)
         tb_main.addWidget(self.btn_count_in)
 
@@ -1133,7 +1125,6 @@ class HarmoTabApp(QMainWindow):
         self.btn_toggle_tracks.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.btn_toggle_tracks.setCheckable(True)
         self.btn_toggle_tracks.setChecked(True)
-        self.btn_toggle_tracks.setShortcut(QKeySequence("Tab"))
         self.btn_toggle_tracks.toggled.connect(self.toggle_tracks_panel)
         tb_main.addWidget(self.btn_toggle_tracks)
 
@@ -1521,6 +1512,8 @@ class HarmoTabApp(QMainWindow):
             action.setChecked(action.data() == lang_code)
 
         self.btn_toggle_tracks.setText(self.tr_text("btn_tracks"))
+        # QPushButton.setText resets the mnemonic and any explicit shortcut.
+        self.btn_toggle_tracks.setShortcut(QKeySequence("Tab"))
         self.btn_toggle_tracks.setToolTip(self.tr_text("btn_tracks_tip"))
         self.btn_appearance.setText(self.tr_text("btn_appearance"))
         self.btn_appearance.setToolTip(self.tr_text("btn_appearance_tip"))
@@ -1926,8 +1919,13 @@ class HarmoTabApp(QMainWindow):
         wait_ms = (self._count_in_deadline - perf_counter()) * 1000
         self._count_in_timer.start(max(1, round(wait_ms)))
 
+    def _on_count_in_toggled(self, enabled: bool):
+        if not enabled and self._count_in_active:
+            self._cancel_count_in()
+
     def _cancel_count_in(self):
         self._count_in_active = False
+        self._count_in_remaining = 0
         self._count_in_timer.stop()
         self.btn_count_in.setText("123")
         self.btn_play.setText("▶")
@@ -1956,6 +1954,8 @@ class HarmoTabApp(QMainWindow):
         repeat = None
         if self.btn_loop.isChecked() and self.project.total_duration_ms > 0:
             repeat = self.canvas.selected_repeat() or RepeatRange(0.0, self.project.total_duration_ms)
+        if self._count_in_active and repeat and not repeat.contains(self.engine.get_current_ms()):
+            self._cancel_count_in()
         self.engine.set_repeat(repeat)
         return repeat
 
@@ -2289,7 +2289,7 @@ class HarmoTabApp(QMainWindow):
 
     def closeEvent(self, event):
         self.save_settings()
-        self._count_in_timer.stop()
+        self._cancel_count_in()
         self.ui_timer.stop()
         self.engine.shutdown()
         super().closeEvent(event)

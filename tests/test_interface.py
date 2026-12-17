@@ -120,3 +120,58 @@ slide=#112233
         for key in ("lbl_speed", "lbl_meta", "track_sources", "act_print", "_lang_name"):
             self.assertEqual(w.tr_text(key), BUILTIN_TRANSLATIONS["uk"][key])
         self.assertEqual(w.tr_text("pdf_progress").format(cur=1, total=2), "2 / 1")
+
+    def test_keyboard_after_language_switch_and_in_other_widgets(self):
+        from PyQt6.QtTest import QTest
+        from PyQt6.QtWidgets import QLineEdit
+        from main import Qt
+
+        w = self.window()
+        w.load_midi_path(str(Path(__file__).parent / "fixtures" / "S1-Clock.mid"))
+        w.show()
+        w.apply_language("en")
+        w.activateWindow()
+        self.app.processEvents()
+        ctrl = Qt.KeyboardModifier.ControlModifier
+        QTest.keyClick(w.canvas, Qt.Key.Key_Tab)
+        QTest.qWait(130)  # QPushButton shortcut animation.
+        self.assertTrue(w.track_box.isHidden())
+        QTest.keyClick(w.canvas, Qt.Key.Key_U, ctrl)
+        self.assertEqual(len(w.project.transpose_history), 1)
+        QTest.keyClick(w.canvas, Qt.Key.Key_Z, ctrl)
+        self.assertFalse(w.project.transpose_history)
+        with patch("main.QFileDialog.getOpenFileName", return_value=("", "")) as choose:
+            QTest.keyClick(w.canvas, Qt.Key.Key_O, ctrl)
+            choose.assert_called_once()
+        other = QLineEdit()
+        QTest.keyClick(other, Qt.Key.Key_Space)
+        self.assertEqual(other.text(), " ")
+        QTest.keyClick(w.canvas, Qt.Key.Key_Space, ctrl)
+        self.assertFalse(w.engine.is_playing())
+        QTest.keyClick(w.canvas, Qt.Key.Key_Space)
+        self.assertTrue(w.engine.is_playing())
+        QTest.keyClick(w.canvas, Qt.Key.Key_Space)
+        self.assertFalse(w.engine.is_playing())
+
+    def test_disabling_count_in_or_changing_its_target_prevents_stale_start(self):
+        w = self.window()
+        w.load_midi_path(str(Path(__file__).parent / "fixtures" / "S1-Clock.mid"))
+        with patch.object(w.engine, "play_metronome_click") as click:
+            for change_target in (False, True):
+                w.btn_count_in.setChecked(True)
+                w.toggle_play()
+                self.assertEqual(w.btn_count_in.text(), "4")
+                if change_target:
+                    w.canvas.loop_start_ms, w.canvas.loop_end_ms = 2000, 6000
+                    w.btn_loop.setChecked(True)
+                else:
+                    w.btn_count_in.click()
+                w._on_count_in_tick()
+                self.assertFalse(w._count_in_active or w._count_in_timer.isActive())
+                self.assertEqual(w.btn_count_in.text(), "123")
+                self.assertEqual(w.btn_play.text(), "▶")
+                self.assertFalse(w.engine.is_playing())
+            self.assertEqual(click.call_count, 2)
+            w.toggle_play()
+            self.assertEqual(w.engine.get_current_ms(), 2000)
+            self.assertTrue(w._count_in_active)
