@@ -653,7 +653,7 @@ class _Voice:
 class ReliableAudioEngine:
     """Кросплатформенний MIDI-рушій відтворення (Linux / Windows / macOS) з підтримкою Pitch Bend."""
 
-    def __init__(self, project: MidiProject):
+    def __init__(self, project: MidiProject, *, start_audio=True):
         self.project = project
         self.speed = 1.0
         self.metronome_enabled = False
@@ -686,7 +686,11 @@ class ReliableAudioEngine:
 
         self._voices: dict[tuple[int, int], _Voice] = {}
         self._channel_pitch: dict[int, int] = {}
-        self._init_backend()
+        if start_audio:
+            self._init_backend()
+        else:
+            self.output_id = "none"
+            self.output_label = "(No MIDI Output)"
         self._thread = threading.Thread(target=self._loop, daemon=True)
         self._thread.start()
 

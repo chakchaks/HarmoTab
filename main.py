@@ -634,19 +634,19 @@ def _write_pdf(path, render, printer=None):
 class HarmoTabApp(QMainWindow):
     MAX_RECENT_FILES = 10
 
-    def __init__(self):
+    def __init__(self, *, settings=None, start_audio=True):
         super().__init__()
         self.resize(1540, 880)
         self.setAcceptDrops(True)
 
-        self.settings = QSettings("HarmoTab", "Studio")
+        self.settings = settings if settings is not None else QSettings("HarmoTab", "Studio")
         self.translations = {k: dict(v) for k, v in BUILTIN_TRANSLATIONS.items()}
         self.current_lang = "uk"
         self.recent_files: list[str] = []
         self._load_external_translations()
 
         self.project = MidiProject()
-        self.engine = ReliableAudioEngine(self.project)
+        self.engine = ReliableAudioEngine(self.project, start_audio=start_audio)
         self.scroll_mode = "smooth"
         self._smooth_anchor_ratio = 0.35
         self.audio_latency_ms = 0
@@ -2401,6 +2401,9 @@ class HarmoTabApp(QMainWindow):
 
 if __name__ == "__main__":
     app = QApplication(sys.argv)
+    if sys.argv[1:2] == ["--self-test"]:
+        from release_check import run_check
+        sys.exit(run_check(app, HarmoTabApp, _write_pdf, sys.argv[2:]))
     window = HarmoTabApp()
     window.show()
     sys.exit(app.exec())
