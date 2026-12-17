@@ -87,6 +87,95 @@ class TimingWindowTests(unittest.TestCase):
             self.assertEqual(w.karaoke_bar.current_ms, 1200)
             self.assertEqual(w.karaoke_bar._find_active_idx(1200), -1)
 
+    def test_pause_resume_and_transpose_matrix_does_not_seek(self):
+        w = self.window
+        w.btn_count_in.setChecked(False)
+        for percent in (50, 100, 150):
+            for latency in (-100, 0, 100):
+                with self.subTest(percent=percent, latency=latency), \
+                     patch("midi_engine.time.perf_counter", return_value=0) as clock:
+                    w.slider_speed.setValue(percent)
+                    w.audio_latency_ms = latency
+                    w.on_canvas_seek(1000)
+                    speed = percent / 100
+                    with patch.object(w.engine, "seek", wraps=w.engine.seek) as seek:
+                        w.toggle_play()
+                        clock.return_value = 0.5
+                        w.on_tick()
+                        w.transpose_scope(2, "all")
+                        w.undo_last_transpose()
+                        w.transpose_scope(-1, "visible")
+                        w.reset_all_transpose()
+                        for _ in range(3):
+                            w.toggle_play()
+                            clock.return_value += 5  # Time spent paused is excluded.
+                            self.assertEqual(w.engine.get_current_ms(), 1000 + 500 * speed)
+                            self.assertEqual(w.canvas.playhead_ms, 1000 + (500 - latency) * speed)
+                            w.toggle_play()
+                        clock.return_value += 0.25
+                        w.on_tick()
+                        self.assertEqual(w.engine.get_current_ms(), 1000 + 750 * speed)
+                        self.assertEqual(w.canvas.playhead_ms, 1000 + (750 - latency) * speed)
+                        self.assertEqual(w.karaoke_bar.current_ms, w.canvas.playhead_ms)
+                        seek.assert_not_called()
+                    w.stop_playback()
+
+    def test_repeat_cursor_crosses_boundary_once_without_qt_seeks(self):
+        w = self.window
+        w.btn_count_in.setChecked(False)
+        w.canvas.loop_start_ms, w.canvas.loop_end_ms = 1000, 2000
+        w.btn_loop.setChecked(True)
+        with patch("midi_engine.time.perf_counter", return_value=0) as clock:
+            w.toggle_play()
+            w.audio_latency_ms = -100
+            clock.return_value = 0.95
+            w.on_tick()
+            self.assertEqual(w.canvas.playhead_ms, 1050)
+            self.assertEqual(w.engine.get_current_ms(), 1950)
+            w.audio_latency_ms = 100
+            with patch.object(w.engine, "seek", wraps=w.engine.seek) as seek:
+                for i in range(1, 11):
+                    clock.return_value = i * 1.013
+                    w.engine._advance_locked(w.engine._transport_position_locked())
+                    w.on_tick()
+                    self.assertAlmostEqual(w.engine.get_current_ms(), 1000 + 13 * i)
+                    self.assertAlmostEqual(w.canvas.playhead_ms, 1000 + (13 * i - 100) % 1000)
+                    self.assertEqual(w.canvas.playhead_ms, w.karaoke_bar.current_ms)
+                seek.assert_not_called()
+            w.on_minimap_seek(3500)
+            self.assertEqual(w.canvas.playhead_ms, 1000)
+            self.assertEqual(w.engine.get_current_ms(), 1000)
+            w.btn_loop.setChecked(False)
+            w.on_minimap_seek(3500)
+            self.assertEqual(w.canvas.playhead_ms, 3500)
+            self.assertEqual(w.engine.get_current_ms(), 3500)
+
+    def test_full_song_repeat_respects_file_length_and_new_song(self):
+        w = self.window
+        w.btn_count_in.setChecked(False)
+        w.btn_loop.setChecked(True)
+        w.canvas.loop_start_ms, w.canvas.loop_end_ms = 4000, 6000
+        w.canvas.loop_changed.emit()
+        w.load_midi_path(str(Path(__file__).parent / "fixtures" / "tab-readability.mid"))
+        self.assertIsNone(w.canvas.selected_repeat())
+        self.assertEqual(w.project.total_duration_ms, 4000)
+        w.audio_latency_ms = 100
+        with patch("midi_engine.time.perf_counter", return_value=0) as clock:
+            w.toggle_play()
+            clock.return_value = 4.0625
+            w.on_tick()
+            self.assertEqual(w.engine.get_current_ms(), 62.5)
+            self.assertEqual(w.canvas.playhead_ms, 3962.5)
+            clock.return_value = 4.125
+            w.toggle_play()
+            self.assertEqual(w.canvas.playhead_ms, 25)
+            w.btn_loop.setChecked(False)
+            w.toggle_play()
+            clock.return_value += 4.5
+            w.on_tick()
+            self.assertFalse(w.engine.is_playing())
+            self.assertEqual(w.canvas.playhead_ms, 0)
+
     def test_count_in_uses_engine_position_despite_display_latency(self):
         w = self.window
         w.on_minimap_seek(1000)
