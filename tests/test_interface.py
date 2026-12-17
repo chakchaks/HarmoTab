@@ -175,3 +175,54 @@ slide=#112233
             w.toggle_play()
             self.assertEqual(w.engine.get_current_ms(), 2000)
             self.assertTrue(w._count_in_active)
+
+    def test_open_failure_localized_and_keeps_current_project(self):
+        w = self.window()
+        w.load_midi_path(str(Path(__file__).parent / "fixtures" / "S1-Clock.mid"))
+        notes = w.project.notes
+        broken = self.root / "short.mid"
+        broken.write_bytes(b"MThd")
+        with patch("main.QMessageBox.warning") as warning:
+            for code in ("uk", "en"):
+                w.apply_language(code)
+                w.load_midi_path(str(broken))
+                self.assertIn(w.tr_text("file_incomplete"), warning.call_args.args[2])
+                w._open_recent_file(str(self.root / "lost.mid"))
+                self.assertIn(w.tr_text("file_missing"), warning.call_args.args[2])
+                self.assertIs(w.project.notes, notes)
+                self.assertNotIn(str(broken), w.recent_files)
+
+    def test_template_export_keeps_custom_files_and_reports_unwritable_paths(self):
+        w = self.window()
+        lang = self.root / "lang"
+        lang.mkdir()
+        custom = lang / "uk.json"
+        custom.write_text('{"btn_file":"Custom"}')
+        with patch.object(w, "_get_app_dir", return_value=str(self.root)), \
+             patch("main.QStandardPaths.writableLocation", return_value=str(self.root / "settings")), \
+             patch("main.QMessageBox.information") as info, patch("main.QMessageBox.warning") as warning:
+            w.export_translation_templates()
+            self.assertEqual(custom.read_text(), '{"btn_file":"Custom"}')
+            self.assertTrue((lang / "en.json").is_file())
+            with patch("main.os.makedirs", side_effect=PermissionError("denied")):
+                w.export_translation_templates()
+            warning.assert_called_once()
+            self.assertEqual(warning.call_args.args[1], w.tr_text("lang_failed"))
+            info.assert_called_once()
+
+    def test_render_error_is_distinct_from_cancel_and_preserves_pdf(self):
+        w = self.window()
+        w.load_midi_path(str(Path(__file__).parent / "fixtures" / "S1-Clock.mid"))
+        pdf = self.root / "keep.pdf"
+        pdf.write_bytes(b"original")
+        with patch("main.QFileDialog.getSaveFileName", return_value=(str(pdf), "")), \
+             patch("main.QMessageBox.warning") as warning, \
+             patch.object(w.canvas, "export_multipage_pdf", return_value=False):
+            w.export_pdf_file()
+            warning.assert_called_once()
+            self.assertEqual(warning.call_args.args[2], w.tr_text("render_failed"))
+            with patch("main.QProgressDialog") as progress:
+                progress.return_value.wasCanceled.return_value = True
+                w.export_pdf_file()
+            warning.assert_called_once()
+        self.assertEqual(pdf.read_bytes(), b"original")

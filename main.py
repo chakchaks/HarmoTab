@@ -28,8 +28,16 @@ BUILTIN_TRANSLATIONS = {
         "btn_file_tip": "Меню файлу: Відкрити, Друк, Останні файли, Вихід",
         "pdf_replace": "Замінити наявний файл {path}?",
         "pdf_empty": "Немає видимих нот для експорту.",
+        "print_empty": "Немає видимих нот для друку.",
         "pdf_failed": "Не вдалося зберегти PDF.",
         "open_failed": "Не вдалося відкрити файл MIDI / KAR.",
+        "file_missing": "Файл не знайдено. Перевірте, чи його не перемістили.",
+        "file_incomplete": "Файл обривається. Спробуйте відкрити повну копію.",
+        "file_invalid": "Перевірте формат і цілісність MIDI або KAR.",
+        "file_denied": "Немає доступу до файлу. Перевірте права на читання.",
+        "lang_failed": "Не вдалося зберегти шаблони перекладу.",
+        "render_failed": "Не вдалося сформувати сторінки. Перевірте місце збереження або принтер.",
+        "btn_cancel": "Скасувати",
         "act_open": "📂 Відкрити MIDI / KAR...",
         "act_export_pdf": "📄 Експорт у PDF...",
         "act_print": "🖨 Друк...",
@@ -146,8 +154,16 @@ BUILTIN_TRANSLATIONS = {
         "btn_file_tip": "File menu: Open, Print, Recent files, Exit",
         "pdf_replace": "Replace the existing file {path}?",
         "pdf_empty": "No visible notes to export.",
+        "print_empty": "No visible notes to print.",
         "pdf_failed": "Could not save PDF.",
         "open_failed": "Could not open the MIDI / KAR file.",
+        "file_missing": "File not found. Check whether it has moved.",
+        "file_incomplete": "The file ends unexpectedly. Try opening a complete copy.",
+        "file_invalid": "Check the format and integrity of the MIDI or KAR file.",
+        "file_denied": "Access denied. Check your read permissions.",
+        "lang_failed": "Could not save translation templates.",
+        "render_failed": "Could not render the pages. Check the destination or printer.",
+        "btn_cancel": "Cancel",
         "act_open": "📂 Open MIDI / KAR...",
         "act_export_pdf": "📄 Export to PDF...",
         "act_print": "🖨 Print...",
@@ -663,23 +679,26 @@ class HarmoTabApp(QMainWindow):
                         base[key] = value
 
     def export_translation_templates(self):
-        lang_dir = os.path.join(self._get_app_dir(), "lang")
-        try:
-            os.makedirs(lang_dir, exist_ok=True)
-            test_file = os.path.join(lang_dir, ".write_test")
-            with open(test_file, "w", encoding="utf-8") as f:
-                f.write("ok")
-            os.remove(test_file)
-        except Exception:
-            data_dir = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppDataLocation)
-            lang_dir = os.path.join(data_dir, "lang")
-            os.makedirs(lang_dir, exist_ok=True)
+        data_dir = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppDataLocation)
+        errors = []
+        for root in dict.fromkeys((self._get_app_dir(), data_dir)):
+            if not root:
+                continue
+            lang_dir = os.path.join(root, "lang")
+            try:
+                os.makedirs(lang_dir, exist_ok=True)
+                for code, mapping in BUILTIN_TRANSLATIONS.items():
+                    path = os.path.join(lang_dir, f"{code}.json")
+                    if not os.path.isfile(path):
+                        with open(path, "x", encoding="utf-8") as f:
+                            json.dump(mapping, f, ensure_ascii=False, indent=2)
+                break
+            except OSError as exc:
+                errors.append(str(exc))
+        else:
+            QMessageBox.warning(self, self.tr_text("lang_failed"), "\n".join(errors))
+            return
 
-        for code, mapping in BUILTIN_TRANSLATIONS.items():
-            fpath = os.path.join(lang_dir, f"{code}.json")
-            if not os.path.exists(fpath):
-                with open(fpath, "w", encoding="utf-8") as f:
-                    json.dump(mapping, f, ensure_ascii=False, indent=2)
         self._load_external_translations()
         self._rebuild_language_menu()
         QMessageBox.information(
@@ -707,12 +726,13 @@ class HarmoTabApp(QMainWindow):
         self._rebuild_file_menu()
 
     def _open_recent_file(self, filepath: str):
-        if os.path.exists(filepath):
-            self.load_midi_path(filepath)
-        else:
+        if not os.path.exists(filepath):
+            QMessageBox.warning(self, self.tr_text("open_failed"), f"{self.tr_text('file_missing')}\n{filepath}")
             self.recent_files = [p for p in self.recent_files if p != filepath]
             self.settings.setValue("recent_files", self.recent_files)
             self._rebuild_file_menu()
+            return
+        self.load_midi_path(filepath)
 
     def _rebuild_file_menu(self):
         if not hasattr(self, "file_menu"):
@@ -1680,11 +1700,13 @@ class HarmoTabApp(QMainWindow):
     def open_appearance_dialog(self):
         dlg = AppearanceSettingsDialog(self)
         dlg.exec()
+        dlg.deleteLater()
         self.canvas.setFocus()
 
     def open_track_settings_dialog(self, track_idx: int):
         dlg = TrackSettingsDialog(self, track_idx)
         dlg.exec()
+        dlg.deleteLater()
         self.canvas.setFocus()
 
     def toggle_tracks_panel(self, visible: bool):
@@ -1751,7 +1773,15 @@ class HarmoTabApp(QMainWindow):
         try:
             candidate = MidiProject.from_file(path)
         except (OSError, EOFError, ValueError, IndexError, KeyError) as exc:
-            QMessageBox.warning(self, self.tr_text("open_failed"), f"{path}\n{exc}")
+            reason = "file_invalid"
+            if isinstance(exc, FileNotFoundError):
+                reason = "file_missing"
+            elif isinstance(exc, PermissionError):
+                reason = "file_denied"
+            elif isinstance(exc, EOFError):
+                reason = "file_incomplete"
+            detail = f"\n{exc}" if str(exc) else ""
+            QMessageBox.warning(self, self.tr_text("open_failed"), f"{self.tr_text(reason)}\n{path}{detail}")
             return
         self.stop_playback()
         self.project.replace_with(candidate)
@@ -2218,7 +2248,7 @@ class HarmoTabApp(QMainWindow):
         self.canvas.update()
 
     def _run_paged_export(self, device, title: str) -> bool:
-        prog = QProgressDialog(self.tr_text("pdf_progress").format(cur=1, total="?"), self.tr_text("btn_close"), 0, 100, self)
+        prog = QProgressDialog(self.tr_text("pdf_progress").format(cur=1, total="?"), self.tr_text("btn_cancel"), 0, 100, self)
         prog.setWindowTitle(title)
         prog.setWindowModality(Qt.WindowModality.WindowModal)
         prog.setMinimumDuration(0)
@@ -2235,9 +2265,17 @@ class HarmoTabApp(QMainWindow):
         try:
             ok = self.canvas.export_multipage_pdf(device, progress_callback=on_page)
             # The last page can process a cancel event after its progress callback.
-            return ok and not prog.wasCanceled()
+            if prog.wasCanceled():
+                return False
+        except (OSError, RuntimeError, ValueError, OverflowError) as exc:
+            logging.warning("Page rendering failed: %s", exc)
+            ok = False
         finally:
             prog.close()
+            prog.deleteLater()
+        if not ok:
+            QMessageBox.warning(self, title, self.tr_text("render_failed"))
+        return ok
 
     def export_pdf_file(self):
         if not self.project.measures or not any(
@@ -2278,6 +2316,9 @@ class HarmoTabApp(QMainWindow):
         self.canvas.setFocus()
 
     def print_tabs(self):
+        if not any(note.track_idx in self.project.visible_tracks for note in self.project.notes):
+            QMessageBox.information(self, self.tr_text("act_print"), self.tr_text("print_empty"))
+            return
         printer = QPrinter(QPrinter.PrinterMode.ScreenResolution)
         printer.setPageOrientation(QPageLayout.Orientation.Landscape)
         printer.setPageSize(QPageSize(QPageSize.PageSizeId.A4))
@@ -2285,6 +2326,7 @@ class HarmoTabApp(QMainWindow):
         dialog = QPrintDialog(printer, self)
         if dialog.exec() == QPrintDialog.DialogCode.Accepted:
             self._run_paged_export(printer, self.tr_text("act_print"))
+        dialog.deleteLater()
         self.canvas.setFocus()
 
     def closeEvent(self, event):
