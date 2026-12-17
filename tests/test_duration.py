@@ -5,6 +5,7 @@ import mido
 
 from main import HarmoTabApp
 from midi_engine import MidiProject
+from midi_timing import PlaybackPosition
 
 
 class DurationTests(unittest.TestCase):
@@ -55,9 +56,8 @@ class DurationTests(unittest.TestCase):
         ])
         self.project._parse_midi(self.mid)
         w = Mock(project=self.project, audio_latency_ms=600, scroll_mode="off")
-        w.engine.speed = 2
-        w.engine.get_current_ms.side_effect = [3200, 3700]
-        w.btn_loop.isChecked.return_value = False
+        w.engine.playback_position.side_effect = [PlaybackPosition(3200, 2), PlaybackPosition(3700, 2)]
+        w._set_cursor_ms.side_effect = lambda ms: HarmoTabApp._set_cursor_ms(w, ms)
         HarmoTabApp.on_tick(w)
         w.stop_playback.assert_not_called()
         w.karaoke_bar.set_time_ms.assert_called_with(2000)

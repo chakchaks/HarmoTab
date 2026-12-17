@@ -14,6 +14,7 @@ from PyQt6.QtPrintSupport import QPrinter, QPrintDialog
 from PyQt6.QtGui import QColor, QAction, QBrush, QFont, QKeySequence, QActionGroup, QPageLayout, QPageSize, QPdfWriter
 from midi_engine import MidiProject, ReliableAudioEngine, GM_INSTRUMENTS
 from harmonica_models import HarmonicaMapper
+from midi_timing import RepeatRange
 from canvas_widget import ModernTabCanvas, TimelineMinimapBar, KaraokeBarWidget
 
 
@@ -832,13 +833,11 @@ class HarmoTabApp(QMainWindow):
             self.vbar.setValue(new_v_val)
         self.vbar.blockSignals(False)
 
-        if force_minimap:
+        duration = max(1.0, self.project.total_duration_ms)
+        mm_px = round(self.canvas.playhead_ms / duration * self.minimap.width())
+        if force_minimap or getattr(self, "_last_minimap_px", -1) != mm_px:
+            self._last_minimap_px = mm_px
             self.minimap.update()
-        else:
-            mm_px = int((self.canvas.playhead_ms / total_ms) * max(1, self.minimap.width()))
-            if getattr(self, "_last_minimap_px", -1) != mm_px:
-                self._last_minimap_px = mm_px
-                self.minimap.update()
 
     def _on_hbar_moved(self, val: int):
         target_ms = val * self._hbar_ms_per_unit
@@ -1417,6 +1416,8 @@ class HarmoTabApp(QMainWindow):
         self.minimap = TimelineMinimapBar(self.project, self.canvas)
         self.minimap.seek_requested.connect(self.on_minimap_seek)
         self.canvas.loop_changed.connect(self.minimap.update)
+        self.canvas.loop_changed.connect(self._sync_repeat)
+        self.btn_loop.toggled.connect(self._sync_repeat)
 
         grid.addWidget(self.canvas, 0, 0)
         grid.addWidget(self.vbar, 0, 1)
@@ -1722,6 +1723,7 @@ class HarmoTabApp(QMainWindow):
         has_lyrics = len(self.project.lyrics) > 0
         self.karaoke_bar.setVisible(has_lyrics)
         self.karaoke_bar.set_time_ms(0.0)
+        self.karaoke_bar.update()
 
         self.track_table.blockSignals(True)
         self.track_table.setRowCount(0)
@@ -1901,6 +1903,13 @@ class HarmoTabApp(QMainWindow):
             self._cancel_count_in()
             self._start_engine_immediately()
 
+    def _sync_repeat(self) -> RepeatRange | None:
+        repeat = None
+        if self.btn_loop.isChecked() and self.project.total_duration_ms > 0:
+            repeat = self.canvas.selected_repeat() or RepeatRange(0.0, self.project.total_duration_ms)
+        self.engine.set_repeat(repeat)
+        return repeat
+
     def toggle_play(self):
         if not self.project.notes and not self.project.lyrics:
             return
@@ -1910,14 +1919,9 @@ class HarmoTabApp(QMainWindow):
             return
 
         if not self.engine.is_playing():
-            if (
-                self.btn_loop.isChecked()
-                and self.canvas.loop_start_ms is not None
-                and self.canvas.loop_end_ms is not None
-                and not (self.canvas.loop_start_ms <= self.engine.get_current_ms() < self.canvas.loop_end_ms)
-            ):
-                self._seek_to(self.canvas.loop_start_ms)
-                self.canvas.update()
+            repeat = self._sync_repeat()
+            if repeat and not repeat.contains(self.engine.get_current_ms()):
+                self._seek_to(repeat.start_ms)
 
             if self.btn_count_in.isChecked():
                 position = self.engine.get_current_ms()
@@ -1932,6 +1936,8 @@ class HarmoTabApp(QMainWindow):
         else:
             self.engine.pause()
             self.ui_timer.stop()
+            # The last Qt frame may precede the actual pause by several beats.
+            self.on_tick()
             self.btn_play.setText("▶")
 
     def stop_playback(self):
@@ -1941,20 +1947,22 @@ class HarmoTabApp(QMainWindow):
         self.ui_timer.stop()
         self.rewind_to_start()
 
-    def _seek_to(self, ms: float):
-        if self._count_in_active:
-            self._cancel_count_in()
-        self.engine.seek(ms)
+    def _set_cursor_ms(self, ms: float):
         self.canvas.playhead_ms = ms
         self.karaoke_bar.set_time_ms(ms)
-        self._refresh_meta_label()
+        self._refresh_meta_label(cursor_only=True)
+        self.canvas.update()
+
+    def _seek_to(self, ms: float) -> float:
+        if self._count_in_active:
+            self._cancel_count_in()
+        target = self.engine.seek(min(ms, self.project.total_duration_ms))
+        self._set_cursor_ms(target)
+        return target
 
     def rewind_to_start(self):
-        start_target = 0.0
-        if self.canvas.loop_start_ms is not None and self.canvas.loop_end_ms is not None:
-            start_target = self.canvas.loop_start_ms
-
-        self._seek_to(start_target)
+        selection = self.canvas.selected_repeat()
+        start_target = self._seek_to(selection.start_ms if selection else 0.0)
         self._smooth_anchor_ratio = 0.35
         vis_ms = self.canvas.get_visible_duration_ms()
         self.canvas.set_view_start_ms(max(0.0, start_target - vis_ms * 0.1))
@@ -1962,7 +1970,7 @@ class HarmoTabApp(QMainWindow):
         self.canvas.update()
 
     def on_canvas_seek(self, target_ms: float):
-        self._seek_to(target_ms)
+        target_ms = self._seek_to(target_ms)
         vis_ms = max(1.0, self.canvas.get_visible_duration_ms())
         rel_pos = (target_ms - self.canvas.view_start_ms) / vis_ms
         if 0.05 <= rel_pos <= 0.85:
@@ -1972,7 +1980,7 @@ class HarmoTabApp(QMainWindow):
         self.minimap.update()
 
     def on_minimap_seek(self, target_ms: float):
-        self._seek_to(target_ms)
+        target_ms = self._seek_to(target_ms)
         self._smooth_anchor_ratio = 0.35
         vis_ms = self.canvas.get_visible_duration_ms()
         self.canvas.set_view_start_ms(max(0.0, target_ms - vis_ms * 0.35))
@@ -1993,44 +2001,19 @@ class HarmoTabApp(QMainWindow):
     def on_tick(self):
         if self.engine.output_id == "none" and self.midi_out_combo.currentData() != "none":
             self._populate_midi_out_combo()
-        raw_ms = self.engine.get_current_ms()
-
-        has_loop = (
-            self.btn_loop.isChecked()
-            and self.canvas.loop_start_ms is not None
-            and self.canvas.loop_end_ms is not None
-            and self.canvas.loop_end_ms > self.canvas.loop_start_ms
-        )
-        if has_loop and raw_ms >= self.canvas.loop_end_ms:
-            loop_start = self.canvas.loop_start_ms
-            self._seek_to(loop_start)
-            vis_ms = self.canvas.get_visible_duration_ms()
-            if loop_start < self.canvas.view_start_ms or loop_start > self.canvas.view_start_ms + vis_ms * 0.85:
-                self.canvas.set_view_start_ms(max(0.0, loop_start - vis_ms * 0.1))
-            self._sync_scrollbars()
-            self.canvas.update()
-            return
-
-        latency = self.audio_latency_ms * self.engine.speed
-        end_ms = self.project.total_duration_ms
-        if self.project.lyrics:
-            end_ms = max(end_ms, self.project.lyrics[-1].ms + latency)
-        if raw_ms >= end_ms + 400:
-            if self.btn_loop.isChecked():
-                self._seek_to(0.0)
-                self.canvas.set_view_start_ms(0.0)
-                self._sync_scrollbars()
-                self.canvas.update()
-            else:
+        position = self.engine.playback_position()
+        duration = self.project.total_duration_ms
+        # Only a non-repeating song has a post-roll. Allow the delayed
+        # cursor to reach the end and the last word to remain for 400 ms.
+        visual_ms = position.display_ms(self.audio_latency_ms, duration + 400)
+        if position.repeat is None and position.ms >= duration + 400:
+            last_word_end = self.project.lyrics[-1].ms + 400 if self.project.lyrics else 0.0
+            if visual_ms >= max(duration, last_word_end):
                 self.stop_playback()
-            return
+                return
 
-        floor_ms = self.canvas.loop_start_ms if has_loop else 0.0
-        current_ms = min(self.project.total_duration_ms, max(floor_ms, raw_ms - latency))
-
-        self.canvas.playhead_ms = current_ms
-        self.karaoke_bar.set_time_ms(current_ms)
-        self._refresh_meta_label(cursor_only=True)
+        current_ms = min(duration, visual_ms)
+        self._set_cursor_ms(current_ms)
         vis_ms = self.canvas.get_visible_duration_ms()
 
         if self.scroll_mode == "smooth":
@@ -2045,7 +2028,6 @@ class HarmoTabApp(QMainWindow):
                 self.canvas.view_start_ms = max(0.0, current_ms - vis_ms * 0.04)
 
         self._sync_scrollbars(force_minimap=False)
-        self.canvas.update()
 
     def on_harp_changed(self, text):
         self.canvas.harp_type = text

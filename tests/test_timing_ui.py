@@ -49,13 +49,43 @@ class TimingWindowTests(unittest.TestCase):
         w.on_canvas_seek(1000)
         self.assertIn("3/4 | 60.0 BPM", w.lbl_meta.text())
         w.audio_latency_ms = 100
-        w.on_tick()
-        self.assertIn("4/4 | 120.0 BPM", w.lbl_meta.text())
-        w.engine.seek(1100)
-        w.on_tick()
-        self.assertIn("3/4 | 60.0 BPM", w.lbl_meta.text())
+        w.on_minimap_seek(0)
+        with patch("midi_engine.time.perf_counter", return_value=0) as clock:
+            w.engine.play()
+            clock.return_value = 1.0
+            w.on_tick()
+            self.assertIn("4/4 | 120.0 BPM", w.lbl_meta.text())
+            clock.return_value = 1.1
+            w.on_tick()
+            self.assertIn("3/4 | 60.0 BPM", w.lbl_meta.text())
+            w.engine.pause()
         w.stop_playback()
         self.assertIn("4/4 | 120.0 BPM", w.lbl_meta.text())
+
+    def test_seek_sets_display_floor_and_pause_samples_between_ticks(self):
+        from midi_engine import LyricEvent
+
+        w = self.window
+        w.project.lyrics = [LyricEvent(2010, "A"), LyricEvent(2150, "B")]
+        w.audio_latency_ms = 100
+        w.btn_count_in.setChecked(False)
+        with patch("midi_engine.time.perf_counter", return_value=0) as clock:
+            w.toggle_play()
+            w.on_minimap_seek(2000)
+            clock.return_value = 0.020
+            w.on_tick()
+            self.assertEqual(w.canvas.playhead_ms, 2000)
+            self.assertEqual(w.karaoke_bar._find_active_idx(w.karaoke_bar.current_ms), -1)
+            clock.return_value = 0.250
+            w.toggle_play()
+            self.assertEqual(w.engine.get_current_ms(), 2250)
+            self.assertEqual(w.canvas.playhead_ms, 2150)
+            self.assertEqual(w.karaoke_bar.current_ms, 2150)
+            self.assertEqual(w.karaoke_bar._find_active_idx(2150), 1)
+            w.on_canvas_seek(1200)
+            self.assertEqual(w.engine.get_current_ms(), 1200)
+            self.assertEqual(w.karaoke_bar.current_ms, 1200)
+            self.assertEqual(w.karaoke_bar._find_active_idx(1200), -1)
 
     def test_count_in_uses_engine_position_despite_display_latency(self):
         w = self.window
@@ -326,12 +356,15 @@ class TimingWindowTests(unittest.TestCase):
         w.apply_language("en")
         self.assertTrue(w.lbl_meta.text().endswith("Key: C (est.)"))
         w.audio_latency_ms = 100
-        w.engine.seek(1096)
-        w.on_tick()
-        self.assertTrue(w.lbl_meta.text().endswith("Key: C (est.)"))
-        w.engine.seek(1100)
-        w.on_tick()
-        self.assertTrue(w.lbl_meta.text().endswith("Key: Db"))
+        with patch("midi_engine.time.perf_counter", return_value=0) as clock:
+            w.engine.play()
+            clock.return_value = 1.096
+            w.on_tick()
+            self.assertTrue(w.lbl_meta.text().endswith("Key: C (est.)"))
+            clock.return_value = 1.1
+            w.on_tick()
+            self.assertTrue(w.lbl_meta.text().endswith("Key: Db"))
+            w.engine.pause()
         w.transpose_scope(2, "all")
         self.assertTrue(w.lbl_meta.text().endswith("Key: Eb"))
         w.undo_last_transpose()

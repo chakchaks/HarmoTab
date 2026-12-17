@@ -10,6 +10,7 @@ from PyQt6.QtGui import QPainter, QColor, QPen, QFont, QBrush, QFontMetrics, QPa
 from PyQt6.QtCore import Qt, QRectF, pyqtSignal, QMarginsF, QCoreApplication
 from PyQt6.QtPrintSupport import QPrinter
 from harmonica_models import HarmonicaMapper
+from midi_timing import RepeatRange
 
 if TYPE_CHECKING:
     from midi_engine import NoteEvent
@@ -82,13 +83,7 @@ class KaraokeBarWidget(QWidget):
         self.setFixedHeight(32)
 
     def _find_active_idx(self, ms: float) -> int:
-        active_idx = -1
-        for i, ev in enumerate(self.project.lyrics):
-            if ev.ms <= ms + 40.0:
-                active_idx = i
-            else:
-                break
-        return active_idx
+        return bisect.bisect_right(self.project.lyrics, ms, key=attrgetter("ms")) - 1
 
     def set_time_ms(self, ms: float):
         old_idx = self._find_active_idx(self.current_ms)
@@ -111,13 +106,7 @@ class KaraokeBarWidget(QWidget):
         if not lyrics:
             return
 
-        active_idx = -1
-        for i, ev in enumerate(lyrics):
-            if ev.ms <= self.current_ms + 40.0:
-                active_idx = i
-            else:
-                break
-
+        active_idx = self._find_active_idx(self.current_ms)
         start_i = max(0, active_idx - 8 if active_idx >= 0 else 0)
         end_i = min(len(lyrics), start_i + 26)
 
@@ -348,7 +337,14 @@ class ModernTabCanvas(QWidget):
             self.scroll_y = new_y
             self.update()
 
+    def selected_repeat(self) -> RepeatRange | None:
+        start, end = self.loop_start_ms, self.loop_end_ms
+        if self._selecting_loop or start is None or end is None or not 0 <= start < end:
+            return None
+        return RepeatRange(start, end)
+
     def clear_loop(self):
+        self._selecting_loop = False
         self.loop_start_ms = None
         self.loop_end_ms = None
         self.loop_changed.emit()
@@ -388,9 +384,8 @@ class ModernTabCanvas(QWidget):
                 self._select_anchor_ms = clicked_ms
                 self.loop_start_ms = clicked_ms
                 self.loop_end_ms = clicked_ms
-                self.playhead_ms = clicked_ms
-                self.seek_requested.emit(clicked_ms)
                 self.loop_changed.emit()
+                self.seek_requested.emit(clicked_ms)
                 self.update()
                 return
             elif event.button() == Qt.MouseButton.RightButton:
@@ -412,7 +407,6 @@ class ModernTabCanvas(QWidget):
                 return
 
         if event.button() == Qt.MouseButton.LeftButton:
-            self.playhead_ms = clicked_ms
             self.seek_requested.emit(clicked_ms)
             self.update()
 
@@ -431,7 +425,6 @@ class ModernTabCanvas(QWidget):
                 if self.loop_end_ms - self.loop_start_ms < 80.0:
                     self.clear_loop()
                 else:
-                    self.playhead_ms = self.loop_start_ms
                     self.seek_requested.emit(self.loop_start_ms)
                     self.loop_changed.emit()
                     self.update()
