@@ -159,6 +159,28 @@ class PlaybackTests(unittest.TestCase):
             self.assertEqual(e.get_current_ms(), 250)
             self.assertEqual([n for _, kind, n in self.notes() if kind == "note_on"], [60, 60])
 
+    def test_delayed_position_across_speed_changes_wrap_and_seek(self):
+        e = self.make_engine(parse(on(), off(time=2000)))
+        e.set_repeat(RepeatRange(500, 1500))
+        with patch("midi_engine.time.perf_counter", return_value=0) as clock:
+            e.play()
+            clock.return_value = 0.875
+            e.set_speed(2)
+            clock.return_value = 0.9375
+            e.set_speed(0.5)
+            clock.return_value = 1
+            # The last 250 ms span 125 ms at 1x, then 62.5 ms each at 2x and 0.5x.
+            before = e.playback_position()
+            self.assertEqual(before.display_ms(250, 2000), 1250)
+            self.assertEqual(before.display_ms(-100, 2000), 581.25)
+            e._advance_locked(e._transport_position_locked())
+            self.assertEqual(e.get_current_ms(), 531.25)
+            self.assertEqual(e.playback_position().display_ms(250, 2000), 1250)
+            e.seek(900)
+            clock.return_value = 1.125
+            self.assertEqual(e.playback_position().display_ms(250, 2000), 900)
+            self.assertEqual(e.get_current_ms(), 962.5)
+
     def test_slow_output_switch_preserves_clock_and_only_held_melody(self):
         e = self.make_engine(parse(on(60), on(38, channel=9),
                                    mido.Message("program_change", program=45, time=100),

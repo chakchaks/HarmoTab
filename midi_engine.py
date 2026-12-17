@@ -12,7 +12,7 @@ from typing import Literal
 import mido
 
 import music_keys
-from midi_timing import MeasureEvent, RepeatRange, TempoMap, build_measures
+from midi_timing import MeasureEvent, PlaybackPosition, RepeatRange, TempoMap, build_measures
 
 if sys.platform == "win32":
     base_dir = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
@@ -665,6 +665,8 @@ class ReliableAudioEngine:
         self._next_control = project.control_position(0)
         self._seek_ms = 0.0
         self._repeat: RepeatRange | None = None
+        self._origin_ms = 0.0
+        self._speed_changes: tuple[tuple[float, float], ...] = ()
         self._last_advance_ms: float | None = None
         self._paused_notes: list[NoteEvent] = []
         self._click_timer: threading.Timer | None = None
@@ -1026,6 +1028,11 @@ class ReliableAudioEngine:
                 return self._repeat.wrap(ms)
             return ms
 
+    def playback_position(self) -> PlaybackPosition:
+        with self._lock:
+            return PlaybackPosition(self._clock_ms_locked(), self.speed, self._origin_ms,
+                                    self._repeat, self._speed_changes)
+
     def _transport_position_locked(self) -> float:
         """Commit pending wraps before dispatch, pause or a transport change."""
         if not self._repeat or not self._playing:
@@ -1035,7 +1042,11 @@ class ReliableAudioEngine:
             return ms
         position = self._repeat.wrap(ms)
         # Keep the clock running through MIDI cleanup, even after a late poll.
-        self._base_ms -= ms - position
+        shift = ms - position
+        self._base_ms -= shift
+        # Keep the previous pass accessible to a delayed cursor.
+        self._origin_ms -= shift
+        self._speed_changes = tuple((at - shift, rate) for at, rate in self._speed_changes)
         self._reset_events_locked(self._repeat.start_ms)
         return position
 
@@ -1045,16 +1056,25 @@ class ReliableAudioEngine:
                 return
             ms = self._transport_position_locked()
             self._repeat = repeat
+            self._origin_ms = min(ms, max(self._origin_ms, repeat.start_ms if repeat else 0.0))
             if self._playing and repeat and not repeat.contains(ms):
                 self.seek(repeat.start_ms)
 
     def set_speed(self, new_speed: float):
         with self._lock:
+            new_speed = max(0.25, min(2.0, new_speed))
+            if self.speed == new_speed:
+                return
             if self._playing:
                 now = time.perf_counter()
                 self._base_ms += (now - self._start_perf) * 1000.0 * self.speed
                 self._start_perf = now
-            self.speed = max(0.25, min(2.0, new_speed))
+            # The maximum 600 ms delay spans at most 1200 ms of song time.
+            changes = tuple((at, rate) for at, rate in self._speed_changes if at > self._base_ms - 1200)
+            if not changes or changes[-1][0] != self._base_ms:
+                changes += ((self._base_ms, self.speed),)
+            self._speed_changes = changes
+            self.speed = new_speed
 
     def _reset_events_locked(self, ms: float):
         self._all_notes_off()
@@ -1077,6 +1097,8 @@ class ReliableAudioEngine:
                 ms = self._repeat.start_ms
             self._reset_events_locked(ms)
             self._base_ms = ms
+            self._origin_ms = ms
+            self._speed_changes = ()
             self._start_perf = time.perf_counter()
             return ms
 

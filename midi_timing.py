@@ -23,6 +23,33 @@ class RepeatRange:
         return self.start_ms + (ms - self.start_ms) % (self.end_ms - self.start_ms)
 
 
+@dataclass(frozen=True)
+class PlaybackPosition:
+    """One clock sample. Project the visual time without changing playback."""
+
+    ms: float
+    speed: float
+    origin_ms: float = 0.0
+    repeat: RepeatRange | None = None
+    # Song time of each recent rate change and the rate just before it.
+    changes: tuple[tuple[float, float], ...] = ()
+
+    def display_ms(self, latency_ms: float, duration_ms: float) -> float:
+        point, rate = self.ms, self.speed
+        # Latency is measured in real milliseconds. A recent tempo-slider
+        # change only affects the part of the delay after the change.
+        for boundary, previous_rate in reversed(self.changes):
+            elapsed = (point - boundary) / rate
+            if latency_ms <= elapsed:
+                break
+            latency_ms -= elapsed
+            point, rate = boundary, previous_rate
+        target = max(self.origin_ms, point - latency_ms * rate)
+        if self.repeat:
+            target = self.repeat.wrap(target)
+        return max(0.0, min(duration_ms, target))
+
+
 class TempoMap:
     """Piecewise constant microseconds per quarter note, in file event order."""
 
