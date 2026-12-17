@@ -12,7 +12,7 @@
 | macOS на Apple Silicon | `HarmoTab-macOS-arm64.zip` | Відкрийте `HarmoTab.app`. |
 | Linux x64 | `HarmoTab-Linux-x64.tar.gz` | У розпакованій папці виконайте `./HarmoTab`. |
 
-Windows і macOS можуть показати попередження про невідомого видавця. Збірку Linux перевіряємо на Ubuntu 24.04 з X11. Для Qt на мінімальній системі можуть знадобитися пакети `libxcb-cursor0` та `libxkbcommon-x11-0`.
+Windows і macOS можуть показати попередження про невідомого видавця. Збірку Linux перевіряємо на Ubuntu 24.04 з X11. Для Qt на мінімальній системі можуть знадобитися пакети `libegl1`, `libgl1`, `libxcb-cursor0` та `libxkbcommon-x11-0`.
 
 ## Структура проєкту
 

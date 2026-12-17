@@ -9,6 +9,12 @@ on:
 permissions:
   contents: read
 
+env:
+  QT_X11_PACKAGES: >-
+    libgl1 libegl1 libx11-xcb1 libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4
+    libxcb-keysyms1 libxcb-randr0 libxcb-shape0 libxcb-sync1 libxcb-xfixes0
+    fonts-dejavu-core xvfb xauth
+
 jobs:
   build:
     strategy:
@@ -34,7 +40,8 @@ jobs:
           case "$RUNNER_OS" in
             Linux)
               sudo apt-get update
-              sudo apt-get install -y libfluidsynth3 libasound2-dev libxcb-cursor0 libxkbcommon-x11-0 xvfb xauth
+              read -ra packages <<< "$QT_X11_PACKAGES"
+              sudo apt-get install -y libfluidsynth3 libasound2-dev "${packages[@]}"
               ;;
             macOS) brew install fluid-synth ;;
             # build_release.py fetches and checks the Windows DLL archive.
@@ -81,7 +88,8 @@ jobs:
           case "$RUNNER_OS" in
             Linux)
               sudo apt-get update
-              sudo apt-get install -y libxcb-cursor0 libxkbcommon-x11-0 xvfb xauth
+              read -ra packages <<< "$QT_X11_PACKAGES"
+              sudo apt-get install -y "${packages[@]}"
               tar -xzf HarmoTab-Linux-x64.tar.gz
               command=(xvfb-run -a ./HarmoTab)
               display=xcb
