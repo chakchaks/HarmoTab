@@ -417,8 +417,14 @@ class MidiProject:
         if mid.type not in (0, 1) or tpb <= 0:
             raise ValueError("Expected MIDI type 0 or 1 with positive ticks per beat")
 
-        if not mid.tracks or (mid.type == 0 and len(mid.tracks) != 1):
+        if not mid.tracks:
             raise ValueError("Invalid MIDI track count")
+        if mid.type == 0 and len(mid.tracks) > 1:
+            # Some KAR writers (e.g. midiX) append metadata tracks to type 0.
+            # Keep their timed lyrics, but require a single MIDI event stream.
+            streams = sum(any(not msg.is_meta for msg in track) for track in mid.tracks)
+            if streams != 1:
+                raise ValueError("Invalid MIDI track count")
 
         raw_note_tracks = set()
         raw_note_channels = set()

@@ -32,6 +32,42 @@ class MidiTests(unittest.TestCase):
         self.load()
         self.assertEqual((self.project.bpm, self.project.time_sig), (120, (4, 4)))
 
+    def write_type_zero_kar(self, *extra_events):
+        mid = mido.MidiFile(type=1, ticks_per_beat=120)
+        mid.add_track().extend([
+            mido.Message("note_on", channel=0, note=60),
+            mido.Message("note_on", channel=9, note=38),
+            mido.Message("note_off", channel=9, note=38, time=30),
+            mido.Message("note_off", channel=0, note=60, time=90),
+        ])
+        mid.add_track().extend([
+            mido.MetaMessage("midi_port", port=0),
+            mido.MetaMessage("track_name", name="<midiX extra track>"),
+            *extra_events,
+        ])
+        path = self.path.with_suffix(".kar")
+        mid.save(path)
+        # Mido only writes multi-track files as type 1 or 2.
+        raw = path.read_bytes()
+        path.write_bytes(raw[:8] + b"\x00\x00" + raw[10:])
+        return path
+
+    def test_type_zero_kar_with_extra_metadata_track(self):
+        path = self.write_type_zero_kar(mido.MetaMessage("text", text="/La", time=60))
+        song = MidiProject.from_file(path)
+        self.assertEqual(song.track_routes, {0: (0,), 9: (9,)})
+        self.assertEqual([(n.note, n.release_ms) for n in song.notes], [(38, 125), (60, 500)])
+        self.assertEqual([(lyric.text, lyric.ms) for lyric in song.lyrics], [("La", 250)])
+        self.assertEqual(song.total_duration_ms, 500)
+
+    def test_type_zero_still_rejects_multiple_event_streams(self):
+        self.load()
+        notes = self.project.notes
+        path = self.write_type_zero_kar(mido.Message("control_change", control=7, value=0))
+        with self.assertRaisesRegex(ValueError, "track count"):
+            self.project.load_file(path)
+        self.assertIs(self.project.notes, notes)
+
     def test_failed_import_preserves_song(self):
         self.load()
         self.project.transpose_tracks(1)
