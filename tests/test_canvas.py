@@ -85,6 +85,24 @@ class CanvasTests(unittest.TestCase):
                     self.assertAlmostEqual(lower.center().y(), upper.bottom() + row / 2)
                     self.assertLessEqual(painter.font_heights["-<1", lower.x()], row - 2)
 
+    def test_touching_tabs_keep_full_size_even_when_the_label_extends_past_the_box(self):
+        p = self.canvas.project
+        self.canvas.accidental_mode = "flats"
+        duration = 434.7825
+        p.notes = [NoteEvent(0, 0, 68, 90, 0, duration),
+                   NoteEvent(0, 0, 70, 90, duration, duration)]
+        for printing in (False, True):
+            for scale in (0.13, 0.06):
+                def label():
+                    painter = self.render(printing, row=19, scale=scale, font=23)
+                    rect = next(r for s, r in painter.labels if s == "+<3")
+                    return rect, painter.font_heights["+<3", rect.x()]
+
+                p.notes[1].start_ms = 1200
+                clear = label()
+                p.notes[1].start_ms = duration
+                self.assertEqual(label(), clear)
+
     def test_overlap_after_text_and_hidden_track_leave_label_centered(self):
         p = self.canvas.project
         p.notes = [NoteEvent(0, 0, 63, 90, 0, 800), NoteEvent(1, 1, 66, 90, 150, 600)]

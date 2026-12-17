@@ -32,8 +32,11 @@ class _Tab:
     def avoid(self, front: "_Tab"):
         """Only the part of the foreground tab over the text can hide it."""
         area = self.label_box
-        left, right = area.left() + 3, area.right() - 3
-        if right <= left or front.box.right() <= left or front.box.left() >= right:
+        # Extra space for a short tab's label is not part of the tab itself.
+        # Adjacent notes can share an edge up to floating-point rounding.
+        left = area.left() + 3
+        right = min(area.right() - 3, self.box.right())
+        if right <= left or front.box.right() <= left or front.box.left() >= right - 1e-6:
             return
         bounds = front.box
         if front.path is not None:
