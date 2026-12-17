@@ -849,23 +849,19 @@ class ModernTabCanvas(QWidget):
             painter.setPen(QColor("#FFFFFF"))
             painter.drawText(badge, Qt.AlignmentFlag.AlignCenter, caption)
 
-        if self.playhead_mode in ("bar", "both") and current_bar and duration > 0:
-            # Paint only on the ruler. The left end may be off screen while
-            # the marker follows the same display clock as the vertical line.
-            left = self.left_margin + (current_bar.ms - start_ms) * self.px_per_ms
-            if px >= self.left_margin and left <= w:
-                thickness = self.progress_width
-                radius = thickness * 0.5 + 1.5
-                y = radius if self.progress_position == "above" else float(header_h)
-                color = self.theme["playhead"]
-                painter.save()
-                painter.setClipRect(QRectF(self.left_margin, 0, w - self.left_margin, header_h + radius))
-                painter.setPen(QPen(color, thickness, Qt.PenStyle.SolidLine, Qt.PenCapStyle.FlatCap))
-                painter.drawLine(QLineF(max(left, self.left_margin), y, max(left, px), y))
+        if self.playhead_mode in ("bar", "both") and duration > 0 and px >= self.left_margin:
+            # Cover the visible part of every elapsed bar, even when the
+            # user scrolls back and the playhead itself is off the right edge.
+            thickness = self.progress_width
+            radius = thickness * 0.5 + 1.5
+            y = radius if self.progress_position == "above" else float(header_h)
+            color = self.theme["playhead"]
+            painter.setPen(QPen(color, thickness, Qt.PenStyle.SolidLine, Qt.PenCapStyle.FlatCap))
+            painter.drawLine(QLineF(self.left_margin, y, min(w, px), y))
+            if px <= w:
                 painter.setPen(Qt.PenStyle.NoPen)
                 painter.setBrush(color)
                 painter.drawEllipse(QPointF(px, y), radius, radius)
-                painter.restore()
 
     def _prefer_flats_for(self, ev):
         if ev.channel == 9:
