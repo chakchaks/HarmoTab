@@ -1,0 +1,56 @@
+name: Attach verified packages to a draft release
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Successful build.yml run on main
+        required: true
+        type: string
+      tag:
+        description: Draft release tag (e.g. v1.0.0)
+        required: true
+        type: string
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  attach:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+    env:
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ inputs.tag }}
+      RUN_ID: ${{ inputs.run_id }}
+    steps:
+      - name: Match the draft's exact commit to a successful build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$RUN_ID" =~ ^[0-9]+$ && "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          sha=$(gh api "repos/$GH_REPO/actions/runs/$RUN_ID" | jq -er '
+            select(.path == ".github/workflows/build.yml" and .event == "push"
+              and .head_branch == "main" and .conclusion == "success") | .head_sha')
+          gh release view "$TAG" --json isDraft,targetCommitish |
+            jq -e --arg sha "$sha" '.isDraft and .targetCommitish == $sha'
+
+      - uses: actions/download-artifact@v7
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.run_id }}
+          pattern: HarmoTab-*
+          merge-multiple: true
+
+      - name: Attach the tested archives and their checksums without publishing
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          files=(HarmoTab-Linux-x64.tar.gz HarmoTab-Windows-x64.zip HarmoTab-macOS-arm64.zip)
+          sha256sum "${files[@]}" | tee SHA256SUMS.txt
+          gh release upload "$TAG" "${files[@]}" SHA256SUMS.txt
