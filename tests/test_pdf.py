@@ -185,6 +185,33 @@ class PdfTests(unittest.TestCase):
         canvas.project.notes = [low, high]
         self.assertEqual(canvas._print_bounds([low, high]), (-2, 72))
 
+    def test_four_five_and_eight_bar_exports_keep_the_last_label_and_crossing_bend(self):
+        from PyQt6.QtCore import QRectF
+
+        canvas = self.window.canvas
+        canvas.harp_type = "Chromatic (14 holes, Solo)"
+        draw = canvas.render_viewport_slice
+        for bars, count in ((4, 1), (5, 2), (8, 2)):
+            path = Path(__file__).parent / "fixtures" / "g1" / f"G1-{bars}.mid"
+            self.window.project.load_file(str(path))
+            self.window.project.visible_tracks = {1}
+            pages = []
+
+            def capture(painter, **kwargs):
+                with patch.object(painter, "drawText", wraps=painter.drawText) as text:
+                    draw(painter, **kwargs)
+                pages.append([c.args[-1] for c in text.call_args_list if isinstance(c.args[0], QRectF)])
+
+            with self.subTest(bars=bars), patch.object(canvas, "render_viewport_slice", capture):
+                self.assertEqual(canvas.print_page_count(), count)
+                self.export(lambda *_: True)
+                self.assertEqual(len(pages), count)
+                self.assertEqual(pages[0].count("+<3"), 2)
+                self.assertEqual(pages[-1][-1], "+<5")
+                self.assertEqual([labels.count("+3") for labels in pages], [1] * count)
+                self.window.project.visible_tracks.add(2)
+                self.assertEqual(canvas.print_page_count(), bars // 4 + 1)
+
     def test_printer_range_starts_with_requested_page_and_no_blank_sheet(self):
         from PyQt6.QtPrintSupport import QPrinter
 

@@ -979,7 +979,9 @@ class ModernTabCanvas(QWidget):
             outside_color = QColor("#111418") if is_light_canvas else QColor("#FFFFFF")
             outside_color.setAlphaF(txt_alpha)
 
-            if label_w > raw_w + 0.5 and inside_color != outside_color:
+            # Print the full label once. The two clipped screen passes would
+            # duplicate text objects when selecting or extracting PDF text.
+            if not is_printing and label_w > raw_w + 0.5 and inside_color != outside_color:
                 painter.save()
                 painter.setClipRect(QRectF(x, y, raw_w, box_h), Qt.ClipOperation.IntersectClip)
                 painter.setPen(QPen(inside_color))
