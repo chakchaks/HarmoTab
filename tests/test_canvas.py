@@ -329,3 +329,45 @@ class CanvasTests(unittest.TestCase):
         self.assertEqual(label(), "Db4")
         c.accidental_mode = "sharps"
         self.assertEqual(label(), "C#4")
+
+    def test_ruler_and_following_updates_keep_the_same_score_bitmap(self):
+        from unittest.mock import patch
+
+        c = self.canvas
+        c.resize(800, 500)
+        c.px_per_ms = 0.20
+        c.set_scroll_y(440)
+        c.set_playback_active(True)
+        c.playhead_ms = 1200
+        c.grab()
+        strip = c._strip
+        self.assertIsNotNone(strip)
+        c.loop_start_ms, c.loop_end_ms = 500, 2000
+        with patch.object(c, "_loop_caption", wraps=c._loop_caption) as caption:
+            for step in (1, 2, 3, 4):
+                c.view_start_ms = step * 16
+                c.playhead_ms += 16
+                c.grab()
+                self.assertIs(c._strip, strip)
+            c.clear_loop()
+            c.grab()
+            self.assertIs(c._strip, strip)
+            caption.assert_not_called()
+
+    def test_repeated_pitches_share_paint_only_for_identical_styles(self):
+        from unittest.mock import patch
+
+        c = self.canvas
+        c.project.notes = [NoteEvent(track, 0, 60, 90, 250 * i, 180)
+                           for i, track in enumerate((0, 1, 0, 1))]
+        c.project.visible_tracks = {0, 1}
+        c.project.track_opacities.update({0: 1.0, 1: 0.4})
+        with patch.object(c, "_tab_style", wraps=c._tab_style) as style:
+            self.render()
+            self.assertEqual(style.call_count, 2)
+            c.project.track_opacities[1] = 1.0
+            self.render()
+            self.assertEqual(style.call_count, 3)
+            c.color_mode = "track"
+            self.render()
+            self.assertEqual(style.call_count, 5)

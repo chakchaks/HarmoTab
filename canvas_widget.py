@@ -160,33 +160,44 @@ class _ScorePatch:
         return damage.intersected(QRegion(self.bounds))
 
 
-def _layout_tabs(items: list[_Tab], printing: bool) -> list[_Tab]:
+def _layout_tabs(items: list[_Tab], printing: bool, right_limit: float = math.inf) -> list[_Tab]:
     # Active or selected tabs stay in front. Within each layer, upper notes
     # cover lower neighbours regardless of the order of tracks in the MIDI.
     def layer(tab):
         return tab.active, printing or tab.highlighted, -tab.box.top()
 
-    # Input is time-ordered. Test cheap numeric bounds before checking the
-    # exact shape of overlapping tabs, especially in multi-track chords.
+    # All boxes have non-negative width and arrive in time order. For
+    # simultaneous attacks at the same height neither straight tab can
+    # expose only part of its neighbour. Bends still need the exact path.
     nearby = []
+    visible = []
     for tab in items:
         x, y, width, height = tab.box.getRect()
         bottom = y + height
         order = layer(tab)
         nearby = [entry for entry in nearby if entry[0] > x]
-        for _, top, other_bottom, priority, other in nearby:
-            if y == top and other.box.left() < x:
+        # Later attacks can still shorten earlier labels in the repair.
+        # They do not need their own layout or sorting beyond its right edge.
+        in_view = x <= right_limit
+        if not in_view and not nearby:
+            break
+        for _, left, top, other_bottom, priority, other in nearby:
+            if y == top and left < x:
                 if other.label_box.right() > x:
-                    # Shorten only the text, never the duration.
-                    other.label_box.setRight(max(other.label_box.left() + 1, x - 1))
-            elif tab.path is None and other.path is None and (y >= other_bottom or bottom <= top):
+                    other.label_box.setRight(max(left + 1, x - 1))
                 continue
-            elif priority > order:
-                tab.avoid(other)
+            if tab.path is None and other.path is None:
+                if y == top or y >= other_bottom or bottom <= top:
+                    continue
+            if priority > order:
+                if in_view:
+                    tab.avoid(other)
             else:
                 other.avoid(tab)
-        nearby.append((max(x + width, tab.label_box.right()), y, bottom, order, tab))
-    return sorted(items, key=layer)
+        if in_view:
+            nearby.append((max(x + width, tab.label_box.right()), x, y, bottom, order, tab))
+            visible.append(tab)
+    return sorted(visible, key=layer)
 
 
 class KaraokeBarWidget(QWidget):
@@ -408,6 +419,7 @@ class ModernTabCanvas(QWidget):
         }
         self._tab_cache: dict[tuple[int, str, str, str, bool], dict] = {}
         self._staff_cache: dict[tuple[int, bool], tuple[int, str]] = {}
+        self._clef_layout = {}
         self._font_cache: dict[tuple[str, int, bool, int], QFont] = {}
         self._label_widths: dict[tuple[str, int, bool], dict[str, int]] = {}
         self._hole_glyphs: dict[tuple[str, int], dict[str, _CompactHole]] = {}
@@ -432,6 +444,7 @@ class ModernTabCanvas(QWidget):
     def invalidate_cache(self):
         self._tab_cache.clear()
         self._staff_cache.clear()
+        self._clef_layout.clear()
         self._font_cache.clear()
         self._label_widths.clear()
         self._hole_glyphs.clear()
@@ -1062,6 +1075,63 @@ class ModernTabCanvas(QWidget):
             self.harp_key, self.project.song_key, self.accidental_mode, ev.prefer_flat
         )
 
+    def _tab_style(self, tab: _Tab, played: bool, track_opacity: float, is_printing: bool):
+        ev, action = tab.event, tab.action
+        playable, is_hi, is_active = tab.playable, tab.highlighted, tab.active
+        if played:
+            # Keep the active outline, but use the same fill before and
+            # after release, including bends and out-of-range notes.
+            block_color = QColor(self.theme["played_tabs"])
+            block_color.setAlphaF(track_opacity * (1.0 if is_hi else 0.35))
+        else:
+            if self.color_mode == "track":
+                base_color = self.project.track_colors.get(ev.track_idx, self.theme["blow"])
+            else:
+                base_color = self.theme.get(action, self.theme["blow"])
+            block_color = QColor(base_color)
+            if not is_hi:
+                block_color = self._dim_unselected_track_color(block_color)
+            elif not playable:
+                block_color = self._dim_out_of_range_color(block_color, is_printing=is_printing)
+            if is_active:
+                block_color = block_color.lighter(132)
+            opacity = 1.0 if is_hi and playable else block_color.alphaF()
+            block_color.setAlphaF(opacity * track_opacity)
+
+        if not is_hi:
+            border_c = block_color.darker(130)
+            border_c.setAlphaF(block_color.alphaF())
+            border_pen = QPen(border_c, 0.8)
+        elif playable:
+            if is_active or (not is_printing and self.highlighted_track == ev.track_idx):
+                b_col = QColor("#FFFFFF")
+                b_col.setAlphaF(track_opacity)
+                border_pen = QPen(b_col, 2.6 if is_active else 1.8)
+            else:
+                b_col = block_color.darker(165)
+                b_col.setAlphaF(track_opacity)
+                border_pen = QPen(b_col, 1.2)
+        else:
+            if is_active:
+                b_col = QColor("#FFFFFF")
+                b_col.setAlphaF(track_opacity)
+                border_pen = QPen(b_col, 2.4, Qt.PenStyle.DashLine)
+            else:
+                b_col = block_color.darker(140)
+                b_col.setAlphaF(block_color.alphaF())
+                border_pen = QPen(b_col, 1.0, Qt.PenStyle.DashLine)
+
+        txt_alpha = (0.43 if not is_hi else (1.0 if (playable or is_active) else 0.78)) * track_opacity
+
+        inside_color = QColor("#111111") if (is_printing or block_color.lightnessF() > 0.68) else QColor("#FFFFFF")
+        inside_color.setAlphaF(txt_alpha)
+
+        is_light_canvas = is_printing or self.theme["bg"].lightnessF() > 0.55
+        outside_color = QColor("#111418") if is_light_canvas else QColor("#FFFFFF")
+        outside_color.setAlphaF(txt_alpha)
+
+        return QBrush(block_color), border_pen, inside_color, outside_color
+
     def render_viewport_slice(
         self,
         painter: QPainter,
@@ -1113,6 +1183,7 @@ class ModernTabCanvas(QWidget):
         first_ms, last_ms = start_ms, end_ms
         if patch is not None:
             bounds, span = patch.bounds, patch.span
+            top_limit, bottom_limit = bounds.top() - 2 * box_h, bounds.bottom() + 2 * box_h
             first_ms = max(start_ms, start_ms + (bounds.left() - left_pad - span) / px_per_ms)
             # A previously unseen label entering from the right can be wider
             # than any label in the current cache. Use the full lookahead there.
@@ -1148,7 +1219,7 @@ class ModernTabCanvas(QWidget):
             y = y_center - box_h / 2
 
             if patch is not None and not ev.bend_points:
-                if y > bounds.bottom() + box_h * 2 or y + 2 * box_h < bounds.top():
+                if y > bottom_limit or y < top_limit:
                     continue
                 if note_end <= first_ms and x + span < bounds.left():
                     continue
@@ -1198,23 +1269,30 @@ class ModernTabCanvas(QWidget):
             items.append(_Tab(ev, QRectF(x, y, raw_w, box_h), QRectF(x, y, min_label_w, box_h),
                               label, action, accidental, playable, is_hi, is_active, path))
 
-        ordered = _layout_tabs(items, is_printing)
+        ordered = _layout_tabs(items, is_printing, bounds.right() + 4 if patch is not None else math.inf)
         if patch is not None:
             acc_metrics = QFontMetrics(acc_font)
             accidental_width = max(acc_metrics.horizontalAdvance(g) for g in ("♯", "♭")) + 2
-            region = patch.region(items, accidental_width)
+            region = patch.region(ordered, accidental_width)
             if region.isEmpty():
                 painter.restore()
                 return span
             painter.setClipRegion(region, Qt.ClipOperation.IntersectClip)
+            clip = region.boundingRect()
+            paint_right = clip.right() + 4
 
         painter.fillRect(target_rect, bg_color)
 
+        if patch is not None:
+            grid_top, grid_bottom = clip.top() - 3, clip.bottom() + 3
+        staff_pen = QPen(staff_color, 1.5)
+        ledger_pen = QPen(ledger_color, 0.7)
         for d_idx in range(min_d, max_d + 1):
             y_center = (max_d - d_idx) * row_height + top_offset + row_height / 2
-
+            if patch is not None and not grid_top <= y_center <= grid_bottom:
+                continue
             if d_idx in self.TREBLE_LINES or d_idx in self.BASS_LINES:
-                painter.setPen(QPen(staff_color, 1.5))
+                painter.setPen(staff_pen)
                 painter.drawLine(int(left_pad - 10), int(y_center), int(right_edge), int(y_center))
             elif d_idx == self.MIDDLE_C_LINE:
                 pen = QPen(staff_color, 1.1, Qt.PenStyle.DashLine)
@@ -1224,7 +1302,7 @@ class ModernTabCanvas(QWidget):
                 painter.setPen(pen)
                 painter.drawLine(int(left_pad - 10), int(y_center), int(right_edge), int(y_center))
             elif not is_printing:
-                painter.setPen(QPen(ledger_color, 0.7))
+                painter.setPen(ledger_pen)
                 painter.drawLine(int(left_pad), int(y_center), int(right_edge), int(y_center))
 
         bar_font = self._make_px_font("Sans", 13 if is_printing else max(11, int(row_height * 0.55)), bold=True)
@@ -1273,6 +1351,8 @@ class ModernTabCanvas(QWidget):
                     sub_x = left_pad + (beat_ms - start_ms) * px_per_ms
                     if sub_x < left_pad or sub_x > right_edge:
                         continue
+                    if patch is not None and not clip.left() - 3 <= sub_x <= paint_right:
+                        continue
                     is_half_bar = (beats % 2 == 0 and b == beats // 2)
                     pen = QPen(
                         mid_beat_color if is_half_bar else beat_color,
@@ -1287,57 +1367,25 @@ class ModernTabCanvas(QWidget):
 
         painter.setFont(tab_font)
 
+        # This cache belongs to one slice. A palette, selection or opacity
+        # change on the following frame needs no extra invalidation.
+        styles = {}
         for tab in ordered:
             ev, label, action, accidental = tab.event, tab.label, tab.action, tab.accidental
             playable, is_hi, is_active = tab.playable, tab.highlighted, tab.active
             x, y, raw_w, _ = tab.box.getRect()
-            if patch is not None and not region.intersects(tab.paint_bounds(accidental_width)):
-                continue
+            if patch is not None:
+                # Neighbours in the lookahead affect layout but cannot paint here.
+                if x > paint_right or not region.intersects(tab.paint_bounds(accidental_width)):
+                    continue
             track_opacity = self.project.track_opacities.get(ev.track_idx, 1.0)
-            if highlight_played and not at_rest and ev.start_ms <= cur_ms:
-                # Keep the active outline, but use the same fill before and
-                # after release, including bends and out-of-range notes.
-                block_color = QColor(self.theme["played_tabs"])
-                block_color.setAlphaF(track_opacity * (1.0 if is_hi else 0.35))
-            else:
-                if self.color_mode == "track":
-                    base_color = self.project.track_colors.get(ev.track_idx, self.theme["blow"])
-                else:
-                    base_color = self.theme.get(action, self.theme["blow"])
-                block_color = QColor(base_color)
-                if not is_hi:
-                    block_color = self._dim_unselected_track_color(block_color)
-                elif not playable:
-                    block_color = self._dim_out_of_range_color(block_color, is_printing=is_printing)
-                if is_active:
-                    block_color = block_color.lighter(132)
-                opacity = 1.0 if is_hi and playable else block_color.alphaF()
-                block_color.setAlphaF(opacity * track_opacity)
-
-            if not is_hi:
-                border_c = block_color.darker(130)
-                border_c.setAlphaF(block_color.alphaF())
-                border_pen = QPen(border_c, 0.8)
-            elif playable:
-                if is_active or (not is_printing and self.highlighted_track == ev.track_idx):
-                    b_col = QColor("#FFFFFF")
-                    b_col.setAlphaF(track_opacity)
-                    border_pen = QPen(b_col, 2.6 if is_active else 1.8)
-                else:
-                    b_col = block_color.darker(165)
-                    b_col.setAlphaF(track_opacity)
-                    border_pen = QPen(b_col, 1.2)
-            else:
-                if is_active:
-                    b_col = QColor("#FFFFFF")
-                    b_col.setAlphaF(track_opacity)
-                    border_pen = QPen(b_col, 2.4, Qt.PenStyle.DashLine)
-                else:
-                    b_col = block_color.darker(140)
-                    b_col.setAlphaF(block_color.alphaF())
-                    border_pen = QPen(b_col, 1.0, Qt.PenStyle.DashLine)
-
-            painter.setBrush(QBrush(block_color))
+            played = highlight_played and not at_rest and ev.start_ms <= cur_ms
+            source = None if played else (ev.track_idx if self.color_mode == "track" else action)
+            style = (source, is_hi, playable, is_active, track_opacity)
+            if style not in styles:
+                styles[style] = self._tab_style(tab, played, track_opacity, is_printing)
+            brush, border_pen, inside_color, outside_color = styles[style]
+            painter.setBrush(brush)
             painter.setPen(border_pen)
             if tab.path is not None:
                 painter.drawPath(tab.path)
@@ -1381,15 +1429,6 @@ class ModernTabCanvas(QWidget):
                 stretch = max(1, int(100 * (text_width - 1) / advance))
                 painter.setFont(self._make_px_font(self.tab_font_family, size if shrink_label else font_px,
                                                    bold=True, stretch=stretch))
-
-            is_light_canvas = is_printing or (self.theme["bg"].lightnessF() > 0.55)
-            txt_alpha = (0.43 if not is_hi else (1.0 if (playable or is_active) else 0.78)) * track_opacity
-
-            inside_color = QColor("#111111") if (is_printing or block_color.lightnessF() > 0.68) else QColor("#FFFFFF")
-            inside_color.setAlphaF(txt_alpha)
-
-            outside_color = QColor("#111418") if is_light_canvas else QColor("#FFFFFF")
-            outside_color.setAlphaF(txt_alpha)
 
             if hole is not None:
                 path = hole.fit(text_rect)
@@ -1465,22 +1504,27 @@ class ModernTabCanvas(QWidget):
 
         # The fallback music font varies by OS. Fit both glyphs between the
         # octave labels and the first note without moving the time origin.
-        clefs = (("𝄞", 32, 0.32), ("𝄢", 24, 0.28))
-        clef_px = 46 if is_printing else int(row_height * 4.2)
-        clef_metrics = QFontMetrics(self._make_px_font("Serif", clef_px))
-        widest = max(clef_metrics.tightBoundingRect(g).width() for g, _, _ in clefs)
-        available = self.left_margin - QFontMetrics(octave_font).horizontalAdvance("C8") - 16
-        if widest > available:
-            clef_px = max(7, int(clef_px * available / widest))
-        clef_font = self._make_px_font("Serif", clef_px)
-        painter.setFont(clef_font)
+        key = (row_height, self.left_margin, is_printing, self.logicalDpiX(), self.logicalDpiY())
+        if key not in self._clef_layout:
+            clefs = (("𝄞", 32, 0.32), ("𝄢", 24, 0.28))
+            px = 46 if is_printing else int(row_height * 4.2)
+            metrics = QFontMetrics(self._make_px_font("Serif", px))
+            widest = max(metrics.tightBoundingRect(g).width() for g, _, _ in clefs)
+            available = self.left_margin - QFontMetrics(octave_font).horizontalAdvance("C8") - 16
+            if widest > available:
+                px = max(7, int(px * available / widest))
+            font = self._make_px_font("Serif", px)
+            metrics = QFontMetrics(font)
+            positions = [(glyph, step, 4 + metrics.tightBoundingRect(glyph).right(), px * baseline)
+                         for glyph, step, baseline in clefs]
+            self._clef_layout[key] = font, positions
+        font, positions = self._clef_layout[key]
+        painter.setFont(font)
         painter.setPen(QPen(staff_color))
-        for glyph, step, baseline in clefs:
+        for glyph, step, dx, dy in positions:
             if min_d <= step <= max_d:
-                bounds = QFontMetrics(clef_font).tightBoundingRect(glyph)
-                x = left_pad - 4 - bounds.right()
                 y = (max_d - step) * row_height + top_offset + row_height / 2
-                painter.drawText(int(x), int(y + clef_px * baseline), glyph)
+                painter.drawText(int(left_pad - dx), int(y + dy), glyph)
 
         painter.restore()
         return max(widths.values(), default=0) + 12
