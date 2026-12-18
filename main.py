@@ -86,6 +86,9 @@ BUILTIN_TRANSLATIONS = {
         "act_tr_reset": "Скинути транспонування",
         "act_clear_loop": "Скинути виділення фрагмента (Loop)",
         "act_export_lang": "Експортувати файл перекладу (lang/*.json)",
+        "follow": "До курсора",
+        "follow_tip": "Показати поточну ноту (Ctrl+Home)",
+        "browse_tip": "Ручний перегляд. Відновити стеження за курсором (Ctrl+Home)",
         "btn_tracks": "◧ Доріжки",
         "btn_tracks_tip": "Показати / приховати панель доріжок (Tab)",
         "btn_appearance": "⚙ Налаштування",
@@ -232,6 +235,9 @@ BUILTIN_TRANSLATIONS = {
         "act_tr_reset": "Reset transpose",
         "act_clear_loop": "Clear loop selection",
         "act_export_lang": "Export translation files (lang/*.json)",
+        "follow": "To playhead",
+        "follow_tip": "Show the current note (Ctrl+Home)",
+        "browse_tip": "Browsing the score. Resume following the playhead (Ctrl+Home)",
         "btn_tracks": "◧ Tracks",
         "btn_tracks_tip": "Show / hide tracks panel (Tab)",
         "btn_appearance": "⚙ Settings",
@@ -725,6 +731,7 @@ class HarmoTabApp(QMainWindow):
         self.project = MidiProject()
         self.engine = ReliableAudioEngine(self.project, start_audio=start_audio)
         self.scroll_mode = "smooth"
+        self._browsing = False
         self._smooth_anchor_ratio = 0.35
         self.audio_latency_ms = 0
         self._shown_metadata = None
@@ -933,7 +940,7 @@ class HarmoTabApp(QMainWindow):
         play = key == Qt.Key.Key_Space and mods == Qt.KeyboardModifier.NoModifier
         scroll = (key in (Qt.Key.Key_Left, Qt.Key.Key_Right)
                   and mods in (Qt.KeyboardModifier.NoModifier, Qt.KeyboardModifier.ShiftModifier)
-                  and (not self.engine.is_playing() or self.scroll_mode == "off"))
+                  and not isinstance(obj, (QSlider, QSpinBox, QComboBox)))
         if not (play or scroll):
             return super().eventFilter(obj, event)
         event.accept()
@@ -946,7 +953,7 @@ class HarmoTabApp(QMainWindow):
         else:
             step = 0.45 if mods == Qt.KeyboardModifier.ShiftModifier else 0.14
             delta = self.canvas.get_visible_duration_ms() * step
-            self.canvas.set_view_start_ms(self.canvas.view_start_ms + (delta if key == Qt.Key.Key_Right else -delta))
+            self.canvas.browse_to(self.canvas.view_start_ms + (delta if key == Qt.Key.Key_Right else -delta))
         return True
 
     def _init_viewport_position(self):
@@ -990,6 +997,9 @@ class HarmoTabApp(QMainWindow):
             self.vbar.setValue(new_v_val)
         self.vbar.blockSignals(False)
 
+        self._update_minimap_cursor(force_minimap)
+
+    def _update_minimap_cursor(self, force_minimap=False):
         duration = max(1.0, self.project.total_duration_ms)
         mm_px = round(self.canvas.playhead_ms / duration * self.minimap.width())
         if force_minimap or getattr(self, "_last_minimap_px", -1) != mm_px:
@@ -999,8 +1009,7 @@ class HarmoTabApp(QMainWindow):
     def _on_hbar_moved(self, val: int):
         target_ms = val * self._hbar_ms_per_unit
         if abs(target_ms - self.canvas.view_start_ms) >= 1.0:
-            self.canvas.set_view_start_ms(target_ms)
-            self.minimap.update()
+            self.canvas.browse_to(target_ms)
 
     def _on_vbar_moved(self, val: int):
         self.canvas.set_scroll_y(val)
@@ -1145,6 +1154,12 @@ class HarmoTabApp(QMainWindow):
                 height: 1px;
                 background: #3E4451;
                 margin: 4px 6px;
+            }
+            QPushButton#FollowButton {
+                font-size: 11px;
+                font-weight: bold;
+                padding: 0px 8px;
+                border-radius: 2px;
             }
             QScrollBar:horizontal#StudioHBar {
                 background: #14161A;
@@ -1595,7 +1610,22 @@ class HarmoTabApp(QMainWindow):
         grid.addWidget(self.canvas, 0, 0)
         grid.addWidget(self.vbar, 0, 1)
         grid.addWidget(self.karaoke_bar, 1, 0, 1, 2)
-        grid.addWidget(self.hbar, 2, 0)
+        self.follow_button = QPushButton()
+        self.follow_button.setObjectName("FollowButton")
+        self.follow_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.follow_button.setCheckable(True)
+        self.follow_button.setEnabled(False)
+        self.follow_button.setFixedHeight(self.hbar.sizeHint().height())
+        self.follow_button.clicked.connect(self.show_playhead)
+        self.canvas.browsed.connect(self._begin_browse)
+        follow = QShortcut(QKeySequence("Ctrl+Home"), self)
+        follow.setAutoRepeat(False)
+        follow.activated.connect(self.show_playhead)
+        navigation = QHBoxLayout()
+        navigation.setSpacing(3)
+        navigation.addWidget(self.hbar, 1)
+        navigation.addWidget(self.follow_button)
+        grid.addLayout(navigation, 2, 0, 1, 2)
         grid.addWidget(self.minimap, 3, 0, 1, 2)
         grid.setRowStretch(0, 1)
         grid.setColumnStretch(0, 1)
@@ -1668,6 +1698,8 @@ class HarmoTabApp(QMainWindow):
         for action in self.lang_group.actions():
             action.setChecked(action.data() == lang_code)
 
+        self.follow_button.setText(self.tr_text("follow"))
+        self._set_browsing(self._browsing)
         self.btn_toggle_tracks.setText(self.tr_text("btn_tracks"))
         self.btn_toggle_tracks.setToolTip(self.tr_text("btn_tracks_tip"))
         self.btn_appearance.setText(self.tr_text("btn_appearance"))
@@ -1892,6 +1924,7 @@ class HarmoTabApp(QMainWindow):
 
     def on_scroll_mode_changed(self):
         self.scroll_mode = self.scroll_mode_combo.currentData()
+        self._set_browsing(False)
         self.canvas.setFocus()
 
     def on_metronome_toggled(self, checked: bool):
@@ -2199,7 +2232,27 @@ class HarmoTabApp(QMainWindow):
         self._set_cursor_ms(target)
         return target
 
+    def _set_browsing(self, active: bool):
+        self._browsing = active
+        self.follow_button.setChecked(active)
+        self.follow_button.setToolTip(self.tr_text("browse_tip" if active else "follow_tip"))
+
+    def _begin_browse(self):
+        if self.scroll_mode != "off" and not self._browsing and self.project.total_duration_ms:
+            self._set_browsing(True)
+
+    def show_playhead(self):
+        """Reposition only the viewport, using the latency-adjusted display time."""
+        self._set_browsing(False)
+        if self.project.total_duration_ms:
+            self._smooth_anchor_ratio = 0.35
+            anchor = 0.04 if self.scroll_mode == "page" else self._smooth_anchor_ratio
+            self.canvas.set_view_start_ms(self.canvas.playhead_ms - anchor * self.canvas.get_visible_duration_ms())
+            self.canvas.setFocus()
+
     def rewind_to_start(self):
+        self.follow_button.setEnabled(self.project.total_duration_ms > 0)
+        self._set_browsing(False)
         selection = self.canvas.selected_repeat()
         start_target = self._seek_to(selection.start_ms if selection else 0.0)
         self._smooth_anchor_ratio = 0.35
@@ -2209,6 +2262,7 @@ class HarmoTabApp(QMainWindow):
         self.canvas.update()
 
     def on_canvas_seek(self, target_ms: float):
+        self._set_browsing(False)
         target_ms = self._seek_to(target_ms)
         vis_ms = max(1.0, self.canvas.get_visible_duration_ms())
         rel_pos = (target_ms - self.canvas.view_start_ms) / vis_ms
@@ -2219,12 +2273,9 @@ class HarmoTabApp(QMainWindow):
         self.minimap.update()
 
     def on_minimap_seek(self, target_ms: float):
-        target_ms = self._seek_to(target_ms)
-        self._smooth_anchor_ratio = 0.35
-        vis_ms = self.canvas.get_visible_duration_ms()
-        self.canvas.set_view_start_ms(max(0.0, target_ms - vis_ms * 0.35))
-        self._sync_scrollbars()
-        self.canvas.update()
+        self._seek_to(target_ms)
+        self.show_playhead()
+        self.minimap.update()
 
     def on_speed_changed(self, val: int):
         speed = val / 100.0
@@ -2255,6 +2306,9 @@ class HarmoTabApp(QMainWindow):
         self._set_cursor_ms(current_ms)
         if self.canvas.selecting_loop:
             # Keep the ruler under the pointer until the gesture is complete.
+            return
+        if self._browsing:
+            self._update_minimap_cursor()
             return
         vis_ms = self.canvas.get_visible_duration_ms()
 
@@ -2401,7 +2455,8 @@ class HarmoTabApp(QMainWindow):
     def on_zoom_x(self, val):
         self.canvas.px_per_ms = val / 100.0
         vis_ms = self.canvas.get_visible_duration_ms()
-        self.canvas.set_view_start_ms(max(0.0, self.canvas.playhead_ms - vis_ms * self._smooth_anchor_ratio))
+        start = self.canvas.view_start_ms if self._browsing else self.canvas.playhead_ms - vis_ms * self._smooth_anchor_ratio
+        self.canvas.set_view_start_ms(start)
         self._sync_scrollbars()
         self.canvas.update()
 

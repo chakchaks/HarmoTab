@@ -580,3 +580,63 @@ class TimingWindowTests(unittest.TestCase):
         self.assertTrue(w.lbl_meta.text().endswith("Key: Db"))
         w.on_minimap_seek(996)
         self.assertTrue(w.lbl_meta.text().endswith("Key: C (est.)"))
+
+    def test_browse_across_wrap_then_rejoin_without_touching_transport(self):
+        from PyQt6.QtCore import Qt
+        from PyQt6.QtTest import QTest
+        from midi_timing import RepeatRange
+
+        w = self.window
+        w.show()
+        w.activateWindow()
+        self.app.processEvents()
+        w.canvas.resize(780, 400)
+        w.on_zoom_x(35)
+        w.btn_count_in.setChecked(False)
+        w.canvas.loop_start_ms, w.canvas.loop_end_ms = 1000, 4000
+        w.btn_loop.setChecked(True)
+        with patch("midi_engine.time.perf_counter", return_value=0.) as clock:
+            w.on_minimap_seek(3700)
+            w.toggle_play()
+            with patch.object(w.engine, "seek", wraps=w.engine.seek) as seek:
+                w.hbar.setValue(6000)
+                clock.return_value = 0.6
+                w.on_tick()
+                self.assertEqual(w.canvas.view_start_ms, 6000)
+                self.assertAlmostEqual(w.canvas.playhead_ms, 1300)
+                self.assertTrue(w.follow_button.isChecked())
+                w.on_zoom_x(30)
+                self.assertEqual(w.canvas.view_start_ms, 6000)
+                w.follow_button.click()
+                self.assertLess(w.canvas.view_start_ms, 1300)
+                self.assertFalse(w.follow_button.isChecked())
+                QTest.keyClick(w.canvas, Qt.Key.Key_Right, Qt.KeyboardModifier.ShiftModifier)
+                self.assertTrue(w.follow_button.isChecked())
+                QTest.keyClick(w.canvas, Qt.Key.Key_Home, Qt.KeyboardModifier.ControlModifier)
+                self.assertFalse(w.follow_button.isChecked())
+                self.assertTrue(w.engine.is_playing())
+                self.assertEqual(w.engine.playback_position().repeat, RepeatRange(1000, 4000))
+                seek.assert_not_called()
+            w.canvas.browse_to(6000)
+            w.on_minimap_seek(2000)
+            self.assertEqual(w.engine.get_current_ms(), 2000)
+            self.assertFalse(w.follow_button.isChecked())
+
+    def test_manual_browse_respects_off_mode_and_vertical_wheel(self):
+        from PyQt6.QtCore import QPoint, QPointF, Qt
+        from PyQt6.QtGui import QWheelEvent
+
+        w = self.window
+        w.canvas.resize(640, 450)
+        w.on_zoom_x(25)
+        for mod in (Qt.KeyboardModifier.NoModifier, Qt.KeyboardModifier.ShiftModifier):
+            wheel = QWheelEvent(QPointF(), QPointF(), QPoint(), QPoint(0, -120),
+                                Qt.MouseButton.NoButton, mod, Qt.ScrollPhase.ScrollUpdate, False)
+            self.app.sendEvent(w.canvas, wheel)
+            self.assertEqual(w.follow_button.isChecked(), bool(mod & Qt.KeyboardModifier.ShiftModifier))
+        w.scroll_mode_combo.setCurrentIndex(w.scroll_mode_combo.findData("off"))
+        w.canvas.browse_to(5500)
+        w.follow_button.click()
+        self.assertEqual(w.canvas.view_start_ms, 0)
+        self.assertEqual(w.scroll_mode, "off")
+        self.assertFalse(w.follow_button.isChecked())

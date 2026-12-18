@@ -330,6 +330,7 @@ class ModernTabCanvas(QWidget):
     """Класичний 5-лінійний діатонічний нотний стан із підтримкою Pitch Bend, прозорості та підсвічування активних нот."""
     seek_requested = pyqtSignal(float)
     viewport_changed = pyqtSignal()
+    browsed = pyqtSignal()
     loop_changed = pyqtSignal()
 
     BARS_PER_PAGE = 4
@@ -470,6 +471,13 @@ class ModernTabCanvas(QWidget):
             self.viewport_changed.emit()
             self.update()
 
+    def browse_to(self, ms: float):
+        """Only a horizontal move requested by the player detaches the viewport."""
+        start = self.view_start_ms
+        self.set_view_start_ms(ms)
+        if start != self.view_start_ms:
+            self.browsed.emit()
+
     def set_scroll_y(self, y: int):
         max_y = max(0, self.get_total_content_height() - self.height())
         new_y = max(0, min(int(y), max_y))
@@ -553,10 +561,10 @@ class ModernTabCanvas(QWidget):
         delta_x = event.angleDelta().x()
         if event.modifiers() & Qt.KeyboardModifier.ShiftModifier or abs(delta_x) > abs(delta_y):
             step_px = -(delta_x if delta_x != 0 else delta_y) * 0.6
-            self.set_view_start_ms(self.view_start_ms + step_px / self.px_per_ms)
+            self.browse_to(self.view_start_ms + step_px / self.px_per_ms)
         else:
             self.set_scroll_y(self.scroll_y - int(delta_y * 0.4))
-        self.viewport_changed.emit()
+            self.viewport_changed.emit()
         event.accept()
 
     def mouseDoubleClickEvent(self, event):
