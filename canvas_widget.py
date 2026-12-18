@@ -283,6 +283,7 @@ class ModernTabCanvas(QWidget):
     """Класичний 5-лінійний діатонічний нотний стан із підтримкою Pitch Bend, прозорості та підсвічування активних нот."""
     seek_requested = pyqtSignal(float)
     viewport_changed = pyqtSignal()
+    horizontal_browse_requested = pyqtSignal()
     loop_changed = pyqtSignal()
 
     BARS_PER_PAGE = 4
@@ -324,6 +325,14 @@ class ModernTabCanvas(QWidget):
         self._drag_snap = True
         self._selecting_loop = False
         self._select_anchor_ms = 0.0
+        self._resize_loop_edge = None
+        self._resize_loop_original = None
+        self._resize_loop_press_x = 0.0
+        self._resize_loop_edge_x = 0.0
+        self._loop_label_key = None
+        self._loop_label = ("", 0)
+        self._loop_badge_key = None
+        self._loop_badge_image = None
 
         self.px_per_ms = 0.09
         self.row_height = 22
@@ -378,6 +387,9 @@ class ModernTabCanvas(QWidget):
         self._font_cache.clear()
         self._label_widths.clear()
         self._hole_glyphs.clear()
+        self._loop_label_key = None
+        self._loop_badge_key = None
+        self._loop_badge_image = None
         self._strip = None
         self._notes_ref = None
         self.update()
@@ -442,6 +454,8 @@ class ModernTabCanvas(QWidget):
 
     def clear_loop(self):
         self._selecting_loop = False
+        self._resize_loop_edge = None
+        self._resize_loop_original = None
         self.loop_start_ms = None
         self.loop_end_ms = None
         self.loop_changed.emit()
@@ -496,6 +510,90 @@ class ModernTabCanvas(QWidget):
 
         return f"{timestamp(start)} → {timestamp(end)}"
 
+    def _cached_loop_label(self):
+        key = (self.loop_start_ms, self.loop_end_ms, self.bar_label_prefix)
+        if key != self._loop_label_key:
+            caption = self._loop_caption()
+            font = self._make_px_font("Sans", 12, bold=True)
+            self._loop_label = (caption, QFontMetrics(font).horizontalAdvance(caption))
+            self._loop_label_key = key
+        return self._loop_label
+
+    def _cached_loop_badge(self, width, height):
+        # Only the badge position changes while following playback.
+        caption, text_width = self._cached_loop_label()
+        ratio = self.devicePixelRatioF()
+        key = (caption, width, height, ratio)
+        if key != self._loop_badge_key:
+            image = QPixmap(math.ceil(width * ratio), math.ceil(height * ratio))
+            if image.isNull():
+                return image
+            image.setDevicePixelRatio(ratio)
+            image.fill(Qt.GlobalColor.transparent)
+            badge = QRectF(0, 0, width, height)
+            layer = QPainter(image)
+            try:
+                layer.setRenderHint(QPainter.RenderHint.Antialiasing)
+                layer.setFont(self._make_px_font("Sans", 12, bold=True))
+                layer.setPen(Qt.PenStyle.NoPen)
+                layer.setBrush(QColor("#145C49"))
+                layer.drawRoundedRect(badge, 4, 4)
+                layer.setPen(QColor("#FFFFFF"))
+                caption_rect = badge.adjusted(4, 0, -19, 0)
+                if text_width > caption_rect.width():
+                    caption = layer.fontMetrics().elidedText(
+                        caption, Qt.TextElideMode.ElideRight, int(caption_rect.width()))
+                layer.drawText(caption_rect, Qt.AlignmentFlag.AlignCenter, caption)
+                x, y = width - 9.5, height / 2
+                layer.setPen(QPen(QColor("#FFFFFF"), 1.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+                layer.drawLine(QLineF(x - 2.5, y - 2.5, x + 2.5, y + 2.5))
+                layer.drawLine(QLineF(x - 2.5, y + 2.5, x + 2.5, y - 2.5))
+            finally:
+                layer.end()
+            self._loop_badge_key = key
+            self._loop_badge_image = image
+        return self._loop_badge_image
+
+    def _loop_ruler_controls(self):
+        start, end = self.loop_start_ms, self.loop_end_ms
+        w = float(self.width())
+        if start is None or end is None or start >= end or w < self.left_margin + 38:
+            return (), None, None
+        header_h = max(26, int(self.row_height * 1.25))
+        origin = self._display_start_ms()
+        edges = tuple(self.left_margin + (ms - origin) * self.px_per_ms for ms in (start, end))
+        x1, x2 = max(self.left_margin, edges[0]), min(w, edges[1])
+        if x2 <= x1:
+            return (), None, None
+        handles = tuple(
+            (edge, x, QRectF(max(self.left_margin, min(x - 5, w - 10)), header_h - 12, 10, 11))
+            for edge, x in enumerate(edges) if self.left_margin <= x <= w
+        )
+        _, text_width = self._cached_loop_label()
+        width = min(text_width + 36, w - self.left_margin - 4)
+        center = (x1 + x2) / 2
+        if x2 - x1 < width + 30:
+            center = x2 + 16 + width / 2 if x2 + width + 18 < w else x1 - 12 - width / 2
+        left = max(self.left_margin + 2, min(center - width / 2, w - width - 2))
+        badge = QRectF(left, 1, width, header_h - 13)
+        return handles, badge, QRectF(badge.right() - 19, badge.top(), 19, badge.height())
+
+    def _resize_loop_at(self, x: float):
+        original = self._resize_loop_original
+        edge = self._resize_loop_edge
+        if original is None or edge is None:
+            return
+        offset = x - self._resize_loop_press_x
+        start, end = original
+        if abs(offset) >= 1.0:
+            ms = self._ruler_time(self._resize_loop_edge_x + offset, self._drag_snap)
+            if edge == 0:
+                start = ms
+            else:
+                end = ms
+        if start < end and (self._drag_snap or end - start >= 50.0 or (start, end) == original):
+            self.loop_start_ms, self.loop_end_ms = start, end
+
     def _set_drag_end(self, x: float):
         current = self._ruler_time(x, self._drag_snap)
         self.loop_start_ms = min(self._select_anchor_ms, current)
@@ -506,7 +604,10 @@ class ModernTabCanvas(QWidget):
         delta_x = event.angleDelta().x()
         if event.modifiers() & Qt.KeyboardModifier.ShiftModifier or abs(delta_x) > abs(delta_y):
             step_px = -(delta_x if delta_x != 0 else delta_y) * 0.6
-            self.set_view_start_ms(self.view_start_ms + step_px / self.px_per_ms)
+            previous = self.view_start_ms
+            self.set_view_start_ms(previous + step_px / self.px_per_ms)
+            if self.view_start_ms != previous:
+                self.horizontal_browse_requested.emit()
         else:
             self.set_scroll_y(self.scroll_y - int(delta_y * 0.4))
         self.viewport_changed.emit()
@@ -526,6 +627,22 @@ class ModernTabCanvas(QWidget):
             snap = self.snap_to_beats != bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
             clicked_ms = self._ruler_time(x, snap)
             if event.button() == Qt.MouseButton.LeftButton:
+                handles, _, clear = self._loop_ruler_controls()
+                if clear is not None and clear.contains(event.position()):
+                    self.clear_loop()
+                    event.accept()
+                    return
+                hit = [item for item in handles if item[2].contains(event.position())]
+                if hit:
+                    edge, edge_x, _ = min(hit, key=lambda item: abs(item[1] - x))
+                    self._resize_loop_edge = edge
+                    self._resize_loop_press_x = x
+                    self._resize_loop_edge_x = edge_x
+                    self._resize_loop_original = (self.loop_start_ms, self.loop_end_ms)
+                    self._selecting_loop = True
+                    self._drag_snap = snap
+                    event.accept()
+                    return
                 self._selecting_loop = True
                 self._drag_snap = snap
                 self._select_anchor_ms = clicked_ms
@@ -562,12 +679,29 @@ class ModernTabCanvas(QWidget):
 
     def mouseMoveEvent(self, event):
         if self._selecting_loop and (event.buttons() & Qt.MouseButton.LeftButton):
-            self._set_drag_end(event.position().x())
-            self.loop_changed.emit()
+            if self._resize_loop_edge is not None:
+                self._resize_loop_at(event.position().x())
+            else:
+                self._set_drag_end(event.position().x())
+                self.loop_changed.emit()
             self.update()
+            event.accept()
 
     def mouseReleaseEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton and self._selecting_loop:
+            if self._resize_loop_edge is not None:
+                self._resize_loop_at(event.position().x())
+                original = self._resize_loop_original
+                self._selecting_loop = False
+                self._resize_loop_edge = None
+                self._resize_loop_original = None
+                if original != (self.loop_start_ms, self.loop_end_ms):
+                    self.loop_changed.emit()
+                    if self.loop_start_ms != original[0] and self.playhead_ms == original[0]:
+                        self.seek_requested.emit(self.loop_start_ms)
+                self.update()
+                event.accept()
+                return
             # Qt may coalesce the last move. Commit the actual release point
             # and seek just once, even when dragging right to left.
             self._set_drag_end(event.position().x())
@@ -847,21 +981,6 @@ class ModernTabCanvas(QWidget):
             painter.setPen(QPen(self.theme["playhead"], 2.4))
             painter.drawLine(px_int, 0, px_int, int(h))
 
-        if has_loop and vis_x2 > vis_x1:
-            caption = self._loop_caption()
-            painter.setFont(self._make_px_font("Sans", 12, bold=True))
-            width = painter.fontMetrics().horizontalAdvance(caption) + 16
-            center = (vis_x1 + vis_x2) / 2
-            if vis_x2 - vis_x1 < width + 48:
-                center = vis_x2 + 32 + width / 2 if vis_x2 + width + 36 < w else vis_x1 - 12 - width / 2
-            left = max(self.left_margin + 2, min(center - width / 2, w - width - 2))
-            badge = QRectF(left, 3, width, header_h - 6)
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QColor("#145C49"))
-            painter.drawRoundedRect(badge, 4, 4)
-            painter.setPen(QColor("#FFFFFF"))
-            painter.drawText(badge, Qt.AlignmentFlag.AlignCenter, caption)
-
         if self.shows_progress_line and duration > 0 and px >= self.left_margin:
             # Cover the visible part of every elapsed bar, even when the
             # user scrolls back and the playhead itself is off the right edge.
@@ -875,6 +994,26 @@ class ModernTabCanvas(QWidget):
                 painter.setPen(Qt.PenStyle.NoPen)
                 painter.setBrush(color)
                 painter.drawEllipse(QPointF(px, y), radius, radius)
+
+        if has_loop:
+            handles, badge, clear = self._loop_ruler_controls()
+            if badge is not None:
+                image = self._cached_loop_badge(badge.width(), badge.height())
+                if not image.isNull():
+                    # Align a static glyph image to whole device pixels.
+                    ratio = image.devicePixelRatioF()
+                    point = QPointF(round(badge.x() * ratio) / ratio, round(badge.y() * ratio) / ratio)
+                    painter.drawPixmap(point, image)
+            if not self._selecting_loop or self._resize_loop_edge is not None:
+                for edge, _, grip in handles:
+                    color = QColor("#2ECC71" if edge == 0 else "#E67E22")
+                    painter.setPen(QPen(QColor("#182829"), 1))
+                    painter.setBrush(color)
+                    painter.drawRoundedRect(grip, 3, 3)
+                    center = grip.center()
+                    for delta in (-1.4, 1.4):
+                        painter.drawLine(QLineF(center.x() + delta, center.y() - 2.5,
+                                                center.x() + delta, center.y() + 2.5))
 
     def _prefer_flats_for(self, ev):
         if ev.channel == 9:

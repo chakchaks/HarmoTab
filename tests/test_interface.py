@@ -282,3 +282,90 @@ slide=#112233
         QTest.keyClick(w.canvas, Qt.Key.Key_F11)
         self.app.processEvents()
         self.assertFalse(w.isFullScreen())
+
+    def test_manual_browse_does_not_seek_or_interrupt_repeat(self):
+        import mido
+        from midi_timing import RepeatRange
+
+        song = self.root / "practice.mid"
+        midi = mido.MidiFile(ticks_per_beat=480)
+        midi.add_track().extend([mido.Message("note_on", note=60),
+                                 mido.Message("note_off", note=60, time=480 * 120)])
+        midi.save(song)
+        w = self.window()
+        w.show()
+        self.app.processEvents()
+        w.load_midi_path(str(song))
+        w.btn_count_in.setChecked(False)
+        w.audio_latency_ms = 0
+        w.canvas.loop_start_ms, w.canvas.loop_end_ms = 2_000, 12_000
+        w.btn_loop.setChecked(True)
+        with patch("midi_engine.time.perf_counter", return_value=0.0) as clock:
+            w.toggle_play()
+            clock.return_value = 1.0
+            w.on_tick()
+            w.hbar.setValue(20_000)
+            self.assertTrue(w.btn_follow_cursor.isChecked())
+            self.assertEqual(w.canvas.view_start_ms, 20_000)
+
+            clock.return_value = 2.0
+            w.on_tick()
+            self.assertEqual(w.canvas.view_start_ms, 20_000)
+            transport_before = w.engine.playback_position()
+            self.assertAlmostEqual(w.canvas.playhead_ms, 4000)
+            self.assertEqual(transport_before.repeat, RepeatRange(2_000, 12_000))
+
+            w.btn_follow_cursor.click()
+            self.assertFalse(w.btn_follow_cursor.isChecked())
+            self.assertLessEqual(w.canvas.view_start_ms, w.canvas.playhead_ms)
+            self.assertGreater(w.canvas.view_start_ms + w.canvas.get_visible_duration_ms(),
+                               w.canvas.playhead_ms)
+            self.assertTrue(w.engine.is_playing())
+            self.assertEqual(w.engine.playback_position(), transport_before)
+
+            prior_view = w.canvas.view_start_ms
+            clock.return_value = 3.0
+            w.on_tick()
+            self.assertGreater(w.canvas.view_start_ms, prior_view)
+
+    def test_return_to_playhead_does_not_override_off_mode(self):
+        w = self.window()
+        w.load_midi_path(str(Path(__file__).parent / "fixtures" / "A-Sound-Check.mid"))
+        w.scroll_mode_combo.setCurrentIndex(w.scroll_mode_combo.findData("off"))
+        w.btn_follow_cursor.click()
+        self.assertEqual(w.scroll_mode, "off")
+        self.assertFalse(w.btn_follow_cursor.isChecked())
+
+    def test_practice_layout_keeps_transport_and_restores_track_preference(self):
+        from PyQt6.QtTest import QTest
+        from main import Qt
+
+        w = self.window()
+        w.resize(1400, 800)
+        w.show()
+        w.activateWindow()
+        self.app.processEvents()
+        w.slider_speed.setValue(75)
+        w.btn_count_in.setChecked(True)
+        self.assertTrue(w.view_toolbar.isVisible())
+        self.assertTrue(w.track_box.isVisible())
+        w.btn_practice.click()
+        self.app.processEvents()
+        self.assertTrue(w.view_toolbar.isHidden())
+        self.assertTrue(w.track_box.isHidden())
+        for widget in (w.btn_play, w.btn_loop, w.slider_speed, w.btn_count_in,
+                       w.minimap, w.btn_follow_cursor, w.btn_practice):
+            self.assertTrue(widget.isVisible(), widget)
+        QTest.keyClick(w.canvas, Qt.Key.Key_Tab)
+        self.assertTrue(w.track_box.isHidden())
+        self.assertTrue(w.btn_toggle_tracks.isChecked())
+        self.assertTrue(w.btn_count_in.isChecked())
+        self.assertEqual(w.slider_speed.value(), 75)
+        w.btn_practice.click()
+        self.assertTrue(w.track_box.isVisible())
+        self.assertTrue(w.view_toolbar.isVisible())
+
+        w.btn_toggle_tracks.setChecked(False)
+        w.btn_practice.click()
+        w.btn_practice.click()
+        self.assertTrue(w.track_box.isHidden())
