@@ -24,6 +24,9 @@ BUILTIN_TRANSLATIONS = {
     "uk": {
         "_lang_name": "Українська",
         "window_title": "HarmoTab",
+        "practice": "Практика",
+        "practice_exit": "Вийти з практики",
+        "practice_tip": "Перемкнути компактний режим для гри (F8)",
         "main_toolbar": "Відтворення",
         "view_toolbar": "Вигляд",
         "btn_file": "📂 Файл",
@@ -173,6 +176,9 @@ BUILTIN_TRANSLATIONS = {
     "en": {
         "_lang_name": "English",
         "window_title": "HarmoTab",
+        "practice": "Practice",
+        "practice_exit": "Exit practice",
+        "practice_tip": "Toggle compact practice view (F8)",
         "main_toolbar": "Playback",
         "view_toolbar": "View",
         "btn_file": "📂 File",
@@ -1209,6 +1215,12 @@ class HarmoTabApp(QMainWindow):
         self.btn_file.setMenu(self.file_menu)
         tb_main.addWidget(self.btn_file)
 
+        self.practice_button = QPushButton()
+        self.practice_button.setCheckable(True)
+        self.practice_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.practice_button.toggled.connect(self._toggle_practice)
+        tb_main.addWidget(self.practice_button)
+
         self.lbl_meta = QLabel()
         self.lbl_meta.setStyleSheet("font-weight: bold; color: #61AFEF; margin-left: 6px;")
         tb_main.addWidget(self.lbl_meta)
@@ -1292,8 +1304,16 @@ class HarmoTabApp(QMainWindow):
         self.btn_fullscreen.toggled.connect(self.toggle_fullscreen)
         tb_main.addWidget(self.btn_fullscreen)
 
+        # Reuse the transport widgets and their state in both layouts.
+        normal_only = (self.btn_file, self.lbl_meta, self.btn_prev, self.btn_metronome,
+                       self.btn_toggle_tracks, self.btn_fullscreen)
+        self._normal_actions = [a for a in tb_main.actions() if tb_main.widgetForAction(a) in normal_only]
+
         # Toolbar overflow hides buttons and disables their widget shortcuts.
-        for key, button in (("Tab", self.btn_toggle_tracks), ("F11", self.btn_fullscreen)):
+        self.tracks_shortcut = QShortcut(QKeySequence("Tab"), self)
+        self.tracks_shortcut.setAutoRepeat(False)
+        self.tracks_shortcut.activated.connect(self.btn_toggle_tracks.click)
+        for key, button in (("F8", self.practice_button), ("F11", self.btn_fullscreen)):
             shortcut = QShortcut(QKeySequence(key), self)
             shortcut.setAutoRepeat(False)
             shortcut.activated.connect(button.click)
@@ -1654,6 +1674,7 @@ class HarmoTabApp(QMainWindow):
 
         self.setWindowTitle(self.tr_text("window_title"))
         self.main_toolbar.setWindowTitle(self.tr_text("main_toolbar"))
+        self._update_practice_label()
         self.view_toolbar.setWindowTitle(self.tr_text("view_toolbar"))
         self.btn_file.setText(self.tr_text("btn_file"))
         self.btn_file.setToolTip(self.tr_text("btn_file_tip"))
@@ -1903,8 +1924,26 @@ class HarmoTabApp(QMainWindow):
         dlg.deleteLater()
         self.canvas.setFocus()
 
+    def _update_practice_label(self):
+        key = "practice_exit" if self.practice_button.isChecked() else "practice"
+        self.practice_button.setText(self.tr_text(key))
+        self.practice_button.setToolTip(self.tr_text("practice_tip"))
+
+    def _toggle_practice(self, active: bool):
+        if active:
+            self._previous_bars = (not self.main_toolbar.isHidden(), not self.view_toolbar.isHidden())
+        transport, settings = (True, False) if active else self._previous_bars
+        self.main_toolbar.setVisible(transport)
+        self.view_toolbar.setVisible(settings)
+        for action in self._normal_actions:
+            action.setVisible(not active)
+        self.tracks_shortcut.setEnabled(not active)
+        self.toggle_tracks_panel(self.btn_toggle_tracks.isChecked())
+        self._update_practice_label()
+        self.canvas.setFocus()
+
     def toggle_tracks_panel(self, visible: bool):
-        self.track_box.setVisible(visible)
+        self.track_box.setVisible(visible and not self.practice_button.isChecked())
         QTimer.singleShot(10, self._sync_scrollbars)
 
     def toggle_fullscreen(self, full: bool):

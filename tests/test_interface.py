@@ -282,3 +282,41 @@ slide=#112233
         QTest.keyClick(w.canvas, Qt.Key.Key_F11)
         self.app.processEvents()
         self.assertFalse(w.isFullScreen())
+
+    def test_practice_round_trip_with_custom_panels_and_live_transport(self):
+        from PyQt6.QtTest import QTest
+        from main import Qt
+
+        w = self.window()
+        w.resize(1366, 768)
+        w.show()
+        w.activateWindow()
+        w.load_midi_path(str(Path(__file__).parent / "fixtures" / "S1-Clock.mid"))
+        w.slider_speed.setValue(80)
+        w.btn_loop.setChecked(True)
+        w.btn_count_in.setChecked(False)
+        with patch("midi_engine.time.perf_counter", return_value=0.0):
+            w.toggle_play()
+            before = w.engine.playback_position()
+            for tracks, settings in ((True, False), (False, True)):
+                w.view_toolbar.setVisible(settings)
+                w.btn_toggle_tracks.setChecked(tracks)
+                w.practice_button.click()
+                self.app.processEvents()
+                QTest.keyClick(w.canvas, Qt.Key.Key_Tab)
+                self.assertEqual(w.btn_toggle_tracks.isChecked(), tracks)
+                self.assertTrue(w.track_box.isHidden() and w.view_toolbar.isHidden())
+                self.assertFalse(w.lbl_meta.isVisible())
+                for widget in (w.btn_play, w.btn_stop, w.btn_loop, w.btn_count_in, w.slider_speed,
+                               w.minimap, w.follow_button, w.practice_button):
+                    self.assertTrue(widget.isVisible(), widget)
+                w.apply_language("en")
+                self.assertEqual(w.practice_button.text(), "Exit practice")
+                QTest.keyClick(w.canvas, Qt.Key.Key_F8)
+                self.app.processEvents()
+                self.assertEqual(w.view_toolbar.isVisible(), settings)
+                self.assertEqual(w.track_box.isVisible(), tracks)
+                self.assertEqual(w.engine.playback_position(), before)
+                self.assertTrue(w.engine.is_playing())
+                self.assertEqual(w.slider_speed.value(), 80)
+            w.toggle_play()
