@@ -588,8 +588,11 @@ class TimingWindowTests(unittest.TestCase):
 
         w = self.window
         w.show()
+        w.raise_()
         w.activateWindow()
-        self.app.processEvents()
+        w.canvas.setFocus()
+        # Window shortcuts require native activation, which is asynchronous on Cocoa.
+        self.assertTrue(QTest.qWaitForWindowActive(w))
         w.canvas.resize(780, 400)
         w.on_zoom_x(35)
         w.btn_count_in.setChecked(False)
