@@ -1,7 +1,7 @@
 import math
 import bisect
 from array import array
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from operator import attrgetter
 from typing import TYPE_CHECKING
 
@@ -71,6 +71,11 @@ class _PlaybackStrip:
     start_ms: float
     playhead_ms: float
     label_span: int
+
+    def snapshot(self):
+        # Qt shares storage until the next write. Keep mutable timing and
+        # scrolling metadata separate from the start of the loop.
+        return replace(self, image=QPixmap(self.image))
 
 
 def _print_end(note: "NoteEvent") -> float:
@@ -427,6 +432,8 @@ class ModernTabCanvas(QWidget):
         self._latest_ends = array("d")
         self._playing = False
         self._strip: _PlaybackStrip | None = None
+        self._loop_strip: _PlaybackStrip | None = None
+        self._repeat: RepeatRange | None = None
 
     @property
     def shows_progress_line(self) -> bool:
@@ -436,10 +443,15 @@ class ModernTabCanvas(QWidget):
     def highlights_played_tabs(self) -> bool:
         return self.playhead_mode in ("highlight", "progress_tabs")
 
+    def set_playback_repeat(self, selection: RepeatRange | None):
+        if selection != self._repeat:
+            self._repeat = selection
+            self._loop_strip = None
+
     def set_playback_active(self, active: bool):
         self._playing = active
         if not active:
-            self._strip = None
+            self._strip = self._loop_strip = None
 
     def invalidate_cache(self):
         self._tab_cache.clear()
@@ -448,7 +460,7 @@ class ModernTabCanvas(QWidget):
         self._font_cache.clear()
         self._label_widths.clear()
         self._hole_glyphs.clear()
-        self._strip = None
+        self._strip = self._loop_strip = None
         self._notes_ref = None
         self.update()
 
@@ -842,6 +854,10 @@ class ModernTabCanvas(QWidget):
         before = strip.playhead_ms
         if playhead_ms == before:
             return None
+        # The first tick of a new pass can precede the saved tick by a few
+        # milliseconds. The affected attacks and releases are symmetric.
+        if playhead_ms < before:
+            before, playhead_ms = playhead_ms, before
         notes = self.project.notes
         changed = set()
         first = self._get_note_search_range(max(before, strip.start_ms))
@@ -876,9 +892,9 @@ class ModernTabCanvas(QWidget):
         bleed = 12  # Keep strokes clipped at the bitmap edge off-screen.
         width = w + ahead + bleed
         # Limit the extra backing store to about 46 MiB even at high DPI.
-        if (not self._playing or not self.project.notes
-                or width * h * ratio ** 2 > 12_000_000):
-            self._strip = None
+        pixels = math.ceil(width * ratio) * math.ceil(h * ratio)
+        if not self._playing or not self.project.notes or pixels > 12_000_000:
+            self._strip = self._loop_strip = None
             self._draw_score(painter, start_ms, end_ms, w, playhead_ms)
             return
 
@@ -888,14 +904,25 @@ class ModernTabCanvas(QWidget):
                 self.tab_height_scale, self.tab_display_mode, self.compact_holes, self.color_mode,
                 self.accidental_mode, self.harp_type, self.harp_key, self.highlights_played_tabs)
         strip = self._strip
+        if self._loop_strip and self._loop_strip.view != view:
+            self._loop_strip = None
+        # Only a selected repeat needs a second bitmap. Keep both within
+        # the same pixel budget, even when moving between HiDPI displays.
+        near_start = (self._repeat is not None and pixels <= 6_000_000
+                      and 0 <= playhead_ms - self._repeat.start_ms < 250)
+        returning = strip is not None and playhead_ms < strip.playhead_ms
+        if returning and near_start and self._loop_strip:
+            strip = self._strip = self._loop_strip.snapshot()
+            returning = False
         shift_px = round((start_ms - strip.start_ms) * self.px_per_ms * ratio) if strip else 0
         shift = shift_px / ratio
         # Include the next attacks beyond the bitmap in label layout, so
         # incoming labels fit before their neighbours even on the last pixel.
         lookahead = 10 * self.tab_font_size
         right_ms = end_ms + (width - w + lookahead) / self.px_per_ms
-        if (strip is None or strip.view != view or not 0 <= shift < w
-                or playhead_ms < strip.playhead_ms):
+        if strip is None or strip.view != view or not 0 <= shift < w or returning:
+            if near_start:
+                self._loop_strip = None
             image = QPixmap(math.ceil(width * ratio), math.ceil(h * ratio))
             if image.isNull():
                 self._strip = None
@@ -938,6 +965,8 @@ class ModernTabCanvas(QWidget):
                 finally:
                     target.end()
 
+        if near_start and self._loop_strip is None:
+            self._loop_strip = strip.snapshot()
         painter.drawPixmap(QPointF(-shift, 0), strip.image)
         if shift:
             # Clefs stay fixed. Recompute labels and bends at the left cut.

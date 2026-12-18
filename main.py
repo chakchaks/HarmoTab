@@ -2232,9 +2232,11 @@ class HarmoTabApp(QMainWindow):
         self.minimap.update()
 
     def _sync_repeat(self) -> RepeatRange | None:
-        repeat = None
-        if self.btn_loop.isChecked() and self.project.total_duration_ms > 0:
-            repeat = self.canvas.selected_repeat() or RepeatRange(0.0, self.project.total_duration_ms)
+        enabled = self.btn_loop.isChecked() and self.project.total_duration_ms > 0
+        repeat = self.canvas.selected_repeat() if enabled else None
+        self.canvas.set_playback_repeat(repeat)
+        if enabled and repeat is None:
+            repeat = RepeatRange(0.0, self.project.total_duration_ms)
         if self._count_in_active and repeat and not repeat.contains(self.engine.get_current_ms()):
             self._cancel_count_in()
         self.engine.set_repeat(repeat)

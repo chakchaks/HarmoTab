@@ -371,3 +371,51 @@ class CanvasTests(unittest.TestCase):
             c.color_mode = "track"
             self.render()
             self.assertEqual(style.call_count, 5)
+
+    def test_repeat_restores_cached_strip_and_reconciles_earlier_and_later_attacks(self):
+        from midi_timing import RepeatRange
+
+        c = self.canvas
+        c.resize(800, 500)
+        c.set_scroll_y(440)
+        c.px_per_ms = 0.2
+        c.playhead_mode = "progress_tabs"
+        c.project.visible_tracks = {0}
+        c.project.notes = [
+            NoteEvent(0, 0, 60, 90, 750, 260),
+            NoteEvent(0, 0, 64, 90, 1010, 200),
+            NoteEvent(0, 0, 65, 90, 1030, 100),
+            NoteEvent(0, 0, 66, 90, 2800, 900),
+        ]
+        c.set_playback_active(True)
+        c.set_playback_repeat(RepeatRange(1000, 4000))
+
+        def frame(ms, view):
+            c.playhead_ms, c.view_start_ms = ms, view
+            return c.grab().toImage()
+
+        frame(1020, 0)
+        saved = c._loop_strip
+        self.assertIsNotNone(saved)
+        initial = saved.image.toImage()
+        for time_ms in (1005, 1035):
+            frame(3950, 2600)
+            restored = frame(time_ms, 0)
+            self.assertIs(c._loop_strip, saved)
+            self.assertEqual(saved.image.toImage(), initial)
+            current = c._strip
+            c._strip = c._loop_strip = None
+            self.assertEqual(restored, frame(time_ms, 0))
+            c._strip, c._loop_strip = current, saved
+
+        c.px_per_ms = 0.12
+        frame(1700, 0)
+        self.assertIsNone(c._loop_strip)
+        frame(1000, 0)
+        self.assertIsNotNone(c._loop_strip)
+        c.set_playback_repeat(RepeatRange(1200, 4000))
+        self.assertIsNone(c._loop_strip)
+        frame(1200, 0)
+        self.assertIsNotNone(c._loop_strip)
+        c.set_playback_active(False)
+        self.assertIsNone(c._loop_strip)
