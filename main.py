@@ -1162,10 +1162,10 @@ class HarmoTabApp(QMainWindow):
                 margin: 4px 6px;
             }
             QPushButton#FollowButton {
-                font-size: 11px;
+                font-size: 12px;
                 font-weight: bold;
-                padding: 0px 8px;
-                border-radius: 2px;
+                padding: 0px 10px;
+                border-radius: 0;
             }
             QScrollBar:horizontal#StudioHBar {
                 background: #14161A;
@@ -1617,6 +1617,7 @@ class HarmoTabApp(QMainWindow):
         self._hbar_ms_per_unit = 1.0
         self.hbar = QScrollBar(Qt.Orientation.Horizontal)
         self.hbar.setObjectName("StudioHBar")
+        self.hbar.setFixedHeight(20)
         self.hbar.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.hbar.valueChanged.connect(self._on_hbar_moved)
 
@@ -1636,20 +1637,20 @@ class HarmoTabApp(QMainWindow):
         self.follow_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.follow_button.setCheckable(True)
         self.follow_button.setEnabled(False)
-        self.follow_button.setFixedHeight(self.hbar.sizeHint().height())
+        self.follow_button.setFixedHeight(self.hbar.height())
         self.follow_button.clicked.connect(self.show_playhead)
         self.canvas.browsed.connect(self._begin_browse)
         follow = QShortcut(QKeySequence("Ctrl+Home"), self)
         follow.setAutoRepeat(False)
         follow.activated.connect(self.show_playhead)
         navigation = QHBoxLayout()
-        navigation.setSpacing(3)
+        navigation.setSpacing(0)
         # Keep the caption stationary and accessible when a loop scrolls off screen.
         self.selection_caption = QLabel()
-        self.selection_caption.setStyleSheet("background: #145C49; color: white; padding: 0 5px; font: bold 11px;")
+        self.selection_caption.setStyleSheet("background: #145C49; color: white; padding: 0 5px; font: bold 12px;")
         self.clear_selection = QPushButton("×")
-        self.clear_selection.setFixedSize(20, self.hbar.sizeHint().height())
-        self.clear_selection.setStyleSheet("padding: 0; font: bold 14px;")
+        self.clear_selection.setFixedSize(24, self.hbar.height())
+        self.clear_selection.setStyleSheet("padding: 0; border-radius: 0; font: bold 14px;")
         self.clear_selection.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.clear_selection.clicked.connect(self.canvas.clear_loop)
         navigation.addWidget(self.selection_caption)
