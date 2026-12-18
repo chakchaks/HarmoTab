@@ -1602,7 +1602,8 @@ class HarmoTabApp(QMainWindow):
 
         self.minimap = TimelineMinimapBar(self.project, self.canvas)
         self.minimap.seek_requested.connect(self.on_minimap_seek)
-        self.canvas.loop_changed.connect(self.minimap.update)
+        self.canvas.loop_changed.connect(self._refresh_selection)
+        self.canvas.loop_preview.connect(self._refresh_selection)
         self.canvas.loop_changed.connect(self._sync_repeat)
         self.loop_mode_combo.currentIndexChanged.connect(self.on_loop_mode_changed)
         self.btn_loop.toggled.connect(self._sync_repeat)
@@ -1623,6 +1624,16 @@ class HarmoTabApp(QMainWindow):
         follow.activated.connect(self.show_playhead)
         navigation = QHBoxLayout()
         navigation.setSpacing(3)
+        # Keep the caption stationary and accessible when a loop scrolls off screen.
+        self.selection_caption = QLabel()
+        self.selection_caption.setStyleSheet("background: #145C49; color: white; padding: 0 5px; font: bold 11px;")
+        self.clear_selection = QPushButton("×")
+        self.clear_selection.setFixedSize(20, self.hbar.sizeHint().height())
+        self.clear_selection.setStyleSheet("padding: 0; font: bold 14px;")
+        self.clear_selection.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.clear_selection.clicked.connect(self.canvas.clear_loop)
+        navigation.addWidget(self.selection_caption)
+        navigation.addWidget(self.clear_selection)
         navigation.addWidget(self.hbar, 1)
         navigation.addWidget(self.follow_button)
         grid.addLayout(navigation, 2, 0, 1, 2)
@@ -1734,6 +1745,9 @@ class HarmoTabApp(QMainWindow):
             self.track_table.cellWidget(row, 4).setToolTip(self.tr_text("track_gear_tip"))
 
         self.canvas.bar_label_prefix = self.tr_text("bar_prefix")
+        self.clear_selection.setToolTip(self.tr_text("act_clear_loop"))
+        self.clear_selection.setAccessibleName(self.tr_text("act_clear_loop"))
+        self._refresh_selection()
         self.canvas.empty_hint_text = self.tr_text("empty_hint")
         self.canvas.update()
         self.canvas.setFocus()
@@ -2169,6 +2183,13 @@ class HarmoTabApp(QMainWindow):
         else:
             self._cancel_count_in()
             self._start_engine_immediately()
+
+    def _refresh_selection(self):
+        text = self.canvas._loop_caption()
+        self.selection_caption.setText(text)
+        self.selection_caption.setVisible(bool(text))
+        self.clear_selection.setVisible(bool(text))
+        self.minimap.update()
 
     def _sync_repeat(self) -> RepeatRange | None:
         repeat = None

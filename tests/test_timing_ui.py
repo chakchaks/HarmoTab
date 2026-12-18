@@ -640,3 +640,45 @@ class TimingWindowTests(unittest.TestCase):
         self.assertEqual(w.canvas.view_start_ms, 0)
         self.assertEqual(w.scroll_mode, "off")
         self.assertFalse(w.follow_button.isChecked())
+
+    def test_grips_preview_without_replacing_active_repeat_and_reject_crossing(self):
+        from PyQt6.QtCore import QPoint, Qt
+        from PyQt6.QtTest import QTest
+        from midi_timing import RepeatRange
+
+        w, c = self.window, self.window.canvas
+        c.resize(850, 450)
+        c.px_per_ms = 0.1
+        c.loop_start_ms, c.loop_end_ms = 1000, 4000
+        c.loop_changed.emit()
+        w.btn_loop.setChecked(True)
+        original = RepeatRange(1000, 4000)
+        self.assertEqual(w.selection_caption.text(), "2.1 → 3.1 · 1 такт")
+        left = Qt.MouseButton.LeftButton
+        pos = QPoint(c.left_margin + 96, 20)
+        with patch.object(w.engine, "set_repeat", wraps=w.engine.set_repeat) as commit:
+            for cancel in (False, True):
+                QTest.mousePress(c, left, pos=pos)
+                QTest.mouseMove(c, pos + QPoint(107, 0))
+                self.assertEqual(c.loop_start_ms, 2000)
+                self.assertEqual(w.engine.playback_position().repeat, original)
+                if cancel:
+                    QTest.keyClick(c, Qt.Key.Key_Escape)
+                QTest.mouseRelease(c, left, pos=pos + QPoint(320, 0))
+                self.assertEqual(c.selected_repeat(), original)
+                self.assertEqual(w.selection_caption.text(), "2.1 → 3.1 · 1 такт")
+            commit.assert_not_called()
+            end = QPoint(c.left_margin + 404, 20)
+            QTest.mousePress(c, left, pos=end)
+            QTest.mouseRelease(c, left, pos=end + QPoint(51, 0))
+            commit.assert_called_once_with(RepeatRange(1000, 4500))
+        shift = Qt.KeyboardModifier.ShiftModifier
+        QTest.mousePress(c, left, shift, pos)
+        QTest.mouseRelease(c, left, shift, pos + QPoint(25, 0))
+        self.assertEqual(c.selected_repeat(), RepeatRange(1250, 4500))
+        with patch.object(w.engine, "seek") as seek:
+            w.clear_selection.click()
+            self.assertIsNone(c.selected_repeat())
+            self.assertTrue(w.clear_selection.isHidden())
+            self.assertEqual(w.engine.playback_position().repeat, RepeatRange(0, w.project.total_duration_ms))
+            seek.assert_not_called()
