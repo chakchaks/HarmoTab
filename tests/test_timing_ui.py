@@ -581,6 +581,48 @@ class TimingWindowTests(unittest.TestCase):
         w.on_minimap_seek(996)
         self.assertTrue(w.lbl_meta.text().endswith("Key: C (est.)"))
 
+    def test_page_turn_during_layout_change_and_on_next_page(self):
+        from PyQt6.QtCore import QSignalBlocker
+
+        w = self.window
+        w.resize(1120, 690)
+        # Keep three page turns inside the short fixture even on a 4K display.
+        w.canvas.setMaximumWidth(1440)
+        w.show()
+        self.app.processEvents()
+        w.scroll_mode_combo.setCurrentIndex(w.scroll_mode_combo.findData("page"))
+        w.on_zoom_x(35)
+        w.btn_count_in.setChecked(False)
+        c = w.canvas
+        # The MIDI clock keeps running while Qt rearranges the toolbars between ticks.
+        with patch("midi_engine.time.perf_counter", return_value=0.) as clock, QSignalBlocker(w.ui_timer):
+            w.toggle_play()
+            w.on_tick()
+            with patch.object(w.engine, "seek", wraps=w.engine.seek) as seek:
+                clock.return_value = c.get_visible_duration_ms() * .95 / 1000
+                w.practice_button.click()
+                self.app.processEvents()
+                self.assertGreater(c.view_start_ms, 0)
+                self.assertAlmostEqual(c.playhead_ms, clock.return_value * 1000)
+                self.assertFalse(w.follow_button.isChecked())
+                for full in (True, False):
+                    w._apply_fullscreen_state(full)
+                    self.app.processEvents()
+                    start = c.view_start_ms
+                    span = c.get_visible_duration_ms()
+                    clock.return_value = (start + span * .95) / 1000
+                    w.on_tick()
+                    self.assertGreater(c.view_start_ms, start)
+                    self.assertAlmostEqual(c.playhead_ms - c.view_start_ms, span * .04)
+                    self.assertTrue(w.engine.is_playing())
+                c.browse_to(0)
+                w.practice_button.click()
+                self.app.processEvents()
+                w.on_tick()
+                self.assertTrue(w.follow_button.isChecked())
+                self.assertEqual(c.view_start_ms, 0)
+                seek.assert_not_called()
+
     def test_browse_across_wrap_then_rejoin_without_touching_transport(self):
         from PyQt6.QtCore import Qt
         from PyQt6.QtTest import QTest

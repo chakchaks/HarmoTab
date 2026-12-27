@@ -1020,8 +1020,21 @@ class HarmoTabApp(QMainWindow):
     def _on_vbar_moved(self, val: int):
         self.canvas.set_scroll_y(val)
 
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
+    def _follow_page(self, visible_ms: float, previous_ms: float = 0.0):
+        c = self.canvas
+        # Expanding the canvas must not postpone a turn already due on the old
+        # page. When shrinking, the cursor must fit the new page immediately.
+        span = min(previous_ms, visible_ms) if previous_ms else visible_ms
+        if not c.view_start_ms <= c.playhead_ms < c.view_start_ms + span * 0.94:
+            c.view_start_ms = max(0.0, c.playhead_ms - visible_ms * 0.04)
+
+    def _on_canvas_resized(self, previous_ms: float):
+        if (self.scroll_mode == "page" and self.ui_timer.isActive()
+                and not self._browsing and not self.canvas.selecting_loop):
+            # The audio clock can advance while Qt is changing the window layout.
+            position = self.engine.playback_position()
+            self._set_cursor_ms(position.display_ms(self.audio_latency_ms, self.project.total_duration_ms))
+            self._follow_page(self.canvas.get_visible_duration_ms(), previous_ms)
         self._sync_scrollbars()
 
     def dragEnterEvent(self, event):
@@ -1605,6 +1618,7 @@ class HarmoTabApp(QMainWindow):
         self.canvas.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.canvas.seek_requested.connect(self.on_canvas_seek)
         self.canvas.viewport_changed.connect(self._sync_scrollbars)
+        self.canvas.viewport_resized.connect(self._on_canvas_resized)
 
         self.vbar = QScrollBar(Qt.Orientation.Vertical)
         self.vbar.setObjectName("StudioVBar")
@@ -1951,7 +1965,6 @@ class HarmoTabApp(QMainWindow):
 
     def toggle_tracks_panel(self, visible: bool):
         self.track_box.setVisible(visible and not self.practice_button.isChecked())
-        QTimer.singleShot(10, self._sync_scrollbars)
 
     def toggle_fullscreen(self, full: bool):
         QTimer.singleShot(0, lambda: self._apply_fullscreen_state(full))
@@ -1967,7 +1980,6 @@ class HarmoTabApp(QMainWindow):
                     self.showMaximized()
                 else:
                     self.showNormal()
-        QTimer.singleShot(30, self._sync_scrollbars)
 
     def changeEvent(self, event):
         super().changeEvent(event)
@@ -2388,9 +2400,7 @@ class HarmoTabApp(QMainWindow):
             elif current_ms < self.canvas.view_start_ms:
                 self.canvas.view_start_ms = max(0.0, current_ms - vis_ms * 0.15)
         elif self.scroll_mode == "page":
-            page_end_ms = self.canvas.view_start_ms + vis_ms * 0.94
-            if current_ms >= page_end_ms or current_ms < self.canvas.view_start_ms:
-                self.canvas.view_start_ms = max(0.0, current_ms - vis_ms * 0.04)
+            self._follow_page(vis_ms)
 
         self._sync_scrollbars(force_minimap=False)
 

@@ -353,6 +353,7 @@ class ModernTabCanvas(QWidget):
     """Класичний 5-лінійний діатонічний нотний стан із підтримкою Pitch Bend, прозорості та підсвічування активних нот."""
     seek_requested = pyqtSignal(float)
     viewport_changed = pyqtSignal()
+    viewport_resized = pyqtSignal(float)
     browsed = pyqtSignal()
     loop_changed = pyqtSignal()
     loop_preview = pyqtSignal()
@@ -489,8 +490,15 @@ class ModernTabCanvas(QWidget):
         self.highlighted_track = track_idx
         self.update()
 
-    def get_visible_duration_ms(self) -> float:
-        usable_w = max(100.0, float(self.width() - self.left_margin))
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        old_width = event.oldSize().width()
+        self.viewport_resized.emit(self.get_visible_duration_ms(old_width) if old_width > 0 else 0.0)
+
+    def get_visible_duration_ms(self, width: int | None = None) -> float:
+        if width is None:
+            width = self.width()
+        usable_w = max(100.0, float(width - self.left_margin))
         return usable_w / max(0.001, self.px_per_ms)
 
     def get_total_content_height(self) -> int:
