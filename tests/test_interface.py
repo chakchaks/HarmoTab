@@ -283,6 +283,22 @@ slide=#112233
         self.app.processEvents()
         self.assertFalse(w.isFullScreen())
 
+    def test_practice_width_follows_translated_text_and_checked_font(self):
+        w = self.window()
+        w.show()
+        button = w.practice_button
+        widths = []
+        for lang, active in (("uk", False), ("uk", True), ("en", True), ("uk", False)):
+            w.apply_language(lang)
+            button.setChecked(active)
+            self.app.processEvents()
+            self.assertEqual(button.font().bold(), active)
+            # The toolbar style uses 8 px padding and a 1 px border on each side.
+            self.assertGreaterEqual(button.width(), button.fontMetrics().horizontalAdvance(button.text()) + 18)
+            widths.append(button.width())
+        self.assertGreater(widths[1], max(widths[0], widths[2]))
+        self.assertEqual(widths[3], widths[0])
+
     def test_practice_round_trip_with_custom_panels_and_live_transport(self):
         from PyQt6.QtTest import QTest
         from main import Qt

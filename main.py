@@ -1926,9 +1926,15 @@ class HarmoTabApp(QMainWindow):
         self.canvas.setFocus()
 
     def _update_practice_label(self):
-        key = "practice_exit" if self.practice_button.isChecked() else "practice"
-        self.practice_button.setText(self.tr_text(key))
-        self.practice_button.setToolTip(self.tr_text("practice_tip"))
+        button = self.practice_button
+        active = button.isChecked()
+        # The :checked stylesheet paints bold text but sizeHint uses the widget font.
+        font = button.font()
+        font.setBold(active)
+        button.setFont(font)
+        button.setText(self.tr_text("practice_exit" if active else "practice"))
+        button.setMinimumWidth(button.sizeHint().width())
+        button.setToolTip(self.tr_text("practice_tip"))
 
     def _toggle_practice(self, active: bool):
         if active:
